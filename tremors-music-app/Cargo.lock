@@ -7851,7 +7851,7 @@ dependencies = [
 
 [[package]]
 name = "tremors-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -7866,12 +7866,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "url",
  "walkdir",
 ]
 
 [[package]]
 name = "tremors-music"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "embed-resource",
