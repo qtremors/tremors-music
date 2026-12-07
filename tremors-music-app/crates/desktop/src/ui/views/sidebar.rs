@@ -122,6 +122,7 @@ impl MusicApp {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Plus))
+                            .accessibility_label("New playlist")
                             .tooltip("New playlist")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.playlist_name.update(cx, |input, cx| {

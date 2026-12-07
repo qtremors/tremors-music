@@ -55,11 +55,17 @@ impl MusicApp {
             };
             match task {
                 FileTask::Backup => {
-                    self.send_library(LibraryCommand::Backup(if path.extension().is_none() {
-                        path.with_extension("tremors-backup")
+                    let path = if path
+                        .extension()
+                        .is_none_or(|ext| !ext.eq_ignore_ascii_case("tremors-backup"))
+                    {
+                        let mut os = path.into_os_string();
+                        os.push(".tremors-backup");
+                        PathBuf::from(os)
                     } else {
                         path
-                    }))
+                    };
+                    self.send_library(LibraryCommand::Backup(path))
                 }
                 FileTask::RestoreBackup => self.send_library(LibraryCommand::ReadBackup(path)),
                 FileTask::ImportPlaylist => {
@@ -67,8 +73,12 @@ impl MusicApp {
                     self.send_library(LibraryCommand::ImportPlaylist(path));
                 }
                 FileTask::ExportPlaylist(id, relative) => {
-                    let path = if path.extension().is_none() {
-                        path.with_extension("m3u8")
+                    let path = if path.extension().is_none_or(|ext| {
+                        !ext.eq_ignore_ascii_case("m3u") && !ext.eq_ignore_ascii_case("m3u8")
+                    }) {
+                        let mut os = path.into_os_string();
+                        os.push(".m3u8");
+                        PathBuf::from(os)
                     } else {
                         path
                     };
@@ -82,8 +92,10 @@ impl MusicApp {
                 }
                 FileTask::MetadataPicture(_) => {}
                 FileTask::ExcludeFolder => {
-                    if !self.preferences.excluded_folders.contains(&path) {
-                        self.preferences.excluded_folders.push(path);
+                    if let Some(normalized) = Preferences::normalize_excluded_folder(&path)
+                        && !self.preferences.excluded_folders.contains(&normalized)
+                    {
+                        self.preferences.excluded_folders.push(normalized);
                         self.persist_modes();
                     }
                 }

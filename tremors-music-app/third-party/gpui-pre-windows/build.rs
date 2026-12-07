@@ -6,7 +6,9 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || cfg!(debug_assertions) {
+    let is_debug = env::var("PROFILE").as_deref() == Ok("debug")
+        || env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || is_debug {
         return;
     }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));

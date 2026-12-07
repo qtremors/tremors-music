@@ -277,3 +277,139 @@ fn unreadable_tracks_seen_during_rescan_keep_existing_user_data() {
     assert!(song.favorite);
     assert_eq!(song.play_count, 1);
 }
+
+#[test]
+fn song_and_playlist_ids_are_never_reused_after_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("music");
+    std::fs::create_dir(&root).unwrap();
+    let mut library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    let a = track(&root, "a.mp3");
+    library
+        .apply_scan(
+            &root,
+            std::slice::from_ref(&a),
+            &HashSet::from([a.path.clone()]),
+            true,
+        )
+        .unwrap();
+    let first_id = library.full_snapshot().unwrap().songs[0].id;
+    // Delete the highest-ID song by pruning it.
+    library
+        .apply_scan(&root, &[], &HashSet::new(), true)
+        .unwrap();
+    assert!(library.full_snapshot().unwrap().songs.is_empty());
+    // Import a brand-new track; it must not recycle first_id.
+    let b = track(&root, "b.mp3");
+    library
+        .apply_scan(
+            &root,
+            std::slice::from_ref(&b),
+            &HashSet::from([b.path.clone()]),
+            true,
+        )
+        .unwrap();
+    let second_id = library.full_snapshot().unwrap().songs[0].id;
+    assert!(second_id > first_id, "song ID {first_id} was reused");
+
+    let p1 = library.create_playlist("First").unwrap();
+    library.delete_playlist(p1).unwrap();
+    let p2 = library.create_playlist("Second").unwrap();
+    assert!(p2 > p1, "playlist ID {p1} was reused");
+}
+
+#[test]
+fn truncated_cached_cover_is_regenerated_on_rescan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("music");
+    let covers = temp.path().join("covers");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("track.mp3");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.mp3"),
+        &path,
+    )
+    .unwrap();
+    image::RgbImage::from_pixel(16, 16, image::Rgb([100, 120, 140]))
+        .save(root.join("cover.png"))
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let first = scanner::scan(&root, &covers, &cancel, |_| {}).unwrap();
+    let cover_path = first.songs[0].cover.clone().expect("cover cached");
+    let valid_len = std::fs::metadata(&cover_path).unwrap().len();
+    assert!(valid_len > 33);
+    // Truncate the cached PNG to simulate an interrupted write.
+    std::fs::write(&cover_path, b"\x89PNG\r\n\x1a\ntruncated").unwrap();
+    let second = scanner::scan_cached(&root, &covers, &cancel, &first.songs, |_| {}).unwrap();
+    assert_eq!(
+        second.songs.len(),
+        1,
+        "rescan must regenerate truncated cover instead of skipping"
+    );
+    assert!(image::open(&cover_path).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_unix_paths_round_trip_without_colliding() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("music");
+    std::fs::create_dir(&root).unwrap();
+    let mut library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    let p1 = root.join(OsString::from_vec(b"track_\xff.mp3".to_vec()));
+    let p2 = root.join(OsString::from_vec(b"track_\xfe.mp3".to_vec()));
+    let s1 = Song {
+        path: p1.clone(),
+        title: "One".into(),
+        ..Default::default()
+    };
+    let s2 = Song {
+        path: p2.clone(),
+        title: "Two".into(),
+        ..Default::default()
+    };
+    library
+        .apply_scan(
+            &root,
+            &[s1, s2],
+            &HashSet::from([p1.clone(), p2.clone()]),
+            false,
+        )
+        .unwrap();
+    let songs = library.full_snapshot().unwrap().songs;
+    assert_eq!(songs.len(), 2);
+    let paths: HashSet<_> = songs.into_iter().map(|s| s.path).collect();
+    assert!(paths.contains(&p1));
+    assert!(paths.contains(&p2));
+}
+
+#[test]
+fn replace_root_preserves_metadata_and_remaps_exclusions_and_offsets() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = dunce::canonicalize(temp.path()).unwrap().join("old");
+    let new = dunce::canonicalize(temp.path()).unwrap().join("new");
+    std::fs::create_dir_all(old.join("Hidden")).unwrap();
+    std::fs::create_dir_all(new.join("Hidden")).unwrap();
+    wav(&old.join("song.wav"));
+    wav(&new.join("song.wav"));
+    let mut library = Library::open(&temp.path().join("library.sqlite")).unwrap();
+    library.add_root(&old).unwrap();
+    let mut song = track(&old, "song.wav");
+    song.details.lyrics = "[00:01.00]Kept lyrics".into();
+    library
+        .apply_scan(&old, &[song.clone()], &HashSet::from([song.path]), false)
+        .unwrap();
+    let mut prefs = library.full_snapshot().unwrap().preferences;
+    prefs.excluded_folders.push(old.join("Hidden"));
+    prefs.lyric_offsets.insert(old.join("song.wav"), 250);
+    library.save_preferences(&prefs).unwrap();
+    library.replace_root(&old, &new).unwrap();
+    let after = library.full_snapshot().unwrap();
+    assert_eq!(after.songs.len(), 1);
+    assert_eq!(after.songs[0].path, new.join("song.wav"));
+    assert_eq!(after.songs[0].details.lyrics, "[00:01.00]Kept lyrics");
+    assert_eq!(after.preferences.excluded_folders, vec![new.join("Hidden")]);
+    assert_eq!(after.preferences.lyric_offsets[&new.join("song.wav")], 250);
+}

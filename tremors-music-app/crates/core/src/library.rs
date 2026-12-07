@@ -4,12 +4,12 @@
 use crate::{
     model::{Playlist, PlaylistEntry, Snapshot, Song, now},
     queue::QueueState,
-    settings::Preferences,
+    settings::{Preferences, path_starts_with},
 };
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -18,12 +18,97 @@ pub struct Library {
     pub(crate) connection: Connection,
 }
 
+const SCHEMA_VERSION: i32 = 5;
 const SONG_COLUMNS: &str = "id,path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,favorite,play_count,added_at,last_played,metadata";
+
+/// Store valid UTF-8 paths verbatim for full backward compatibility; encode non-UTF-8 Unix bytes
+/// or unpaired Windows UTF-16 surrogates with a NUL-prefixed sentinel (impossible in real OS paths).
+pub(crate) fn encode_path(path: &Path) -> String {
+    if let Some(s) = path.to_str()
+        && !s.starts_with('\0')
+    {
+        return s.to_owned();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let mut out = String::with_capacity(3 + bytes.len() * 2);
+        out.push_str("\0u:");
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let mut out = String::with_capacity(3 + units.len() * 4);
+        out.push_str("\0w:");
+        for u in units {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{u:04x}");
+        }
+        out
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+pub(crate) fn decode_path(raw: &str) -> PathBuf {
+    #[cfg(unix)]
+    if let Some(hex) = raw.strip_prefix("\0u:")
+        && hex.len().is_multiple_of(2)
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        let mut ok = true;
+        for chunk in hex.as_bytes().as_chunks::<2>().0 {
+            if let Ok(s) = std::str::from_utf8(chunk)
+                && let Ok(b) = u8::from_str_radix(s, 16)
+            {
+                bytes.push(b);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return PathBuf::from(std::ffi::OsString::from_vec(bytes));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(hex) = raw.strip_prefix("\0w:")
+        && hex.len().is_multiple_of(4)
+    {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units = Vec::with_capacity(hex.len() / 4);
+        let mut ok = true;
+        for chunk in hex.as_bytes().as_chunks::<4>().0 {
+            if let Ok(s) = std::str::from_utf8(chunk)
+                && let Ok(u) = u16::from_str_radix(s, 16)
+            {
+                units.push(u);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return PathBuf::from(std::ffi::OsString::from_wide(&units));
+        }
+    }
+    PathBuf::from(raw)
+}
 
 fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Song> {
     Ok(Song {
         id: row.get(0)?,
-        path: PathBuf::from(row.get::<_, String>(1)?),
+        path: decode_path(&row.get::<_, String>(1)?),
         title: row.get(2)?,
         artist: row.get(3)?,
         album: row.get(4)?,
@@ -33,7 +118,7 @@ fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Song> {
         track: row.get(8)?,
         disc: row.get(9)?,
         duration: row.get(10)?,
-        cover: row.get::<_, Option<String>>(11)?.map(PathBuf::from),
+        cover: row.get::<_, Option<String>>(11)?.map(|s| decode_path(&s)),
         favorite: row.get(12)?,
         play_count: row.get(13)?,
         added_at: row.get(14)?,
@@ -42,33 +127,58 @@ fn song_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Song> {
     })
 }
 
+fn read_json_setting<T: serde::de::DeserializeOwned + Default>(
+    connection: &Connection,
+    key: &str,
+) -> Result<T> {
+    let raw: Option<String> = connection
+        .query_row("SELECT value FROM settings WHERE key=?", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
-        let connection =
+        let mut connection =
             Connection::open(path).with_context(|| format!("Cannot open {}", path.display()))?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS songs (
-                id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+        let version: i32 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            Self::migrate(&mut connection)?;
+        }
+        Ok(Self { connection })
+    }
+
+    fn migrate(connection: &mut Connection) -> Result<()> {
+        // Ensure all base tables exist first.
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS songs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
                 artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
                 genre TEXT NOT NULL, year INTEGER, track INTEGER, disc INTEGER,
                 duration REAL NOT NULL, cover TEXT, favorite INTEGER NOT NULL DEFAULT 0,
-                play_count INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, last_played INTEGER
+                play_count INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, last_played INTEGER,
+                metadata TEXT NOT NULL DEFAULT '{}'
             );
             CREATE INDEX IF NOT EXISTS songs_artist ON songs(artist);
             CREATE INDEX IF NOT EXISTS songs_album ON songs(album_artist, album);
             CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
-            CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS playlist_entries(
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
                 song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
                 position INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS playlist_order ON playlist_entries(playlist_id,position);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS artwork_overrides(key TEXT PRIMARY KEY,cover TEXT NOT NULL);
-            PRAGMA user_version=4;")?;
+            CREATE TABLE IF NOT EXISTS artwork_overrides(key TEXT PRIMARY KEY,cover TEXT NOT NULL);",
+        )?;
         let columns = connection
             .prepare("PRAGMA table_info(songs)")?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -79,7 +189,64 @@ impl Library {
                 [],
             )?;
         }
-        Ok(Self { connection })
+        // Upgrade legacy tables created without AUTOINCREMENT so deleted song/playlist IDs are
+        // never recycled into saved queue sessions or artwork overrides (CORE-001).
+        let songs_sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='songs'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let playlists_sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='playlists'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let needs_songs = !songs_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
+        let needs_playlists = !playlists_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
+        if needs_songs || needs_playlists {
+            connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
+            let migrate_result = (|| -> Result<()> {
+                let tx = connection.transaction()?;
+                if needs_songs {
+                    tx.execute_batch(
+                        "CREATE TABLE songs_new (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+                            artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
+                            genre TEXT NOT NULL, year INTEGER, track INTEGER, disc INTEGER,
+                            duration REAL NOT NULL, cover TEXT, favorite INTEGER NOT NULL DEFAULT 0,
+                            play_count INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL, last_played INTEGER,
+                            metadata TEXT NOT NULL DEFAULT '{}'
+                        );
+                        INSERT INTO songs_new(id,path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,favorite,play_count,added_at,last_played,metadata)
+                        SELECT id,path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,favorite,play_count,added_at,last_played,metadata FROM songs;
+                        DROP TABLE songs;
+                        ALTER TABLE songs_new RENAME TO songs;
+                        CREATE INDEX IF NOT EXISTS songs_artist ON songs(artist);
+                        CREATE INDEX IF NOT EXISTS songs_album ON songs(album_artist, album);",
+                    )?;
+                }
+                if needs_playlists {
+                    tx.execute_batch(
+                        "CREATE TABLE playlists_new (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+                        INSERT INTO playlists_new(id, name) SELECT id, name FROM playlists;
+                        DROP TABLE playlists;
+                        ALTER TABLE playlists_new RENAME TO playlists;",
+                    )?;
+                }
+                tx.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
+                tx.commit()?;
+                Ok(())
+            })();
+            let _ = connection.execute_batch("PRAGMA foreign_keys=ON;");
+            migrate_result?;
+        } else {
+            connection.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -88,13 +255,29 @@ impl Library {
         Ok(snapshot)
     }
 
+    pub fn get_song(&self, id: i64) -> Result<Option<Song>> {
+        Ok(self
+            .connection
+            .query_row(
+                &format!("SELECT {SONG_COLUMNS} FROM songs WHERE id=?"),
+                [id],
+                song_from_row,
+            )
+            .optional()?)
+    }
+
     pub fn full_snapshot(&self) -> Result<Snapshot> {
-        let songs = self.connection.prepare(&format!("SELECT {SONG_COLUMNS} FROM songs ORDER BY title COLLATE NOCASE,artist COLLATE NOCASE,id"))?
-            .query_map([], song_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let songs = self
+            .connection
+            .prepare(&format!(
+                "SELECT {SONG_COLUMNS} FROM songs ORDER BY title COLLATE NOCASE,artist COLLATE NOCASE,id"
+            ))?
+            .query_map([], song_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let roots = self
             .connection
             .prepare("SELECT path FROM roots ORDER BY path")?
-            .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
+            .query_map([], |r| Ok(decode_path(&r.get::<_, String>(0)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut playlists = self
             .connection
@@ -107,49 +290,71 @@ impl Library {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for pl in &mut playlists {
-            pl.entries = self.connection.prepare("SELECT id,song_id FROM playlist_entries WHERE playlist_id=? ORDER BY position,id")?
-                .query_map([pl.id], |r| Ok(PlaylistEntry { id:r.get(0)?, song_id:r.get(1)? }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Fetch all playlist entries in a single query instead of N+1 queries.
+        let mut entries_by_playlist: HashMap<i64, Vec<PlaylistEntry>> = HashMap::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT playlist_id,id,song_id FROM playlist_entries ORDER BY playlist_id,position,id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    PlaylistEntry {
+                        id: r.get(1)?,
+                        song_id: r.get(2)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (playlist_id, entry) = row?;
+                entries_by_playlist
+                    .entry(playlist_id)
+                    .or_default()
+                    .push(entry);
+            }
         }
-        let preferences: Preferences = self
-            .connection
-            .query_row(
-                "SELECT value FROM settings WHERE key='preferences'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        for pl in &mut playlists {
+            if let Some(entries) = entries_by_playlist.remove(&pl.id) {
+                pl.entries = entries;
+            }
+        }
+        let preferences: Preferences = read_json_setting(&self.connection, "preferences")?;
+        let session: QueueState = read_json_setting(&self.connection, "session")?;
         Ok(Snapshot {
             artwork: self
                 .connection
                 .prepare("SELECT key,cover FROM artwork_overrides")?
                 .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        PathBuf::from(r.get::<_, String>(1)?),
-                    ))
+                    Ok((r.get::<_, String>(0)?, decode_path(&r.get::<_, String>(1)?)))
                 })?
                 .collect::<rusqlite::Result<_>>()?,
             songs,
             roots,
             playlists,
             preferences,
-            session: self
-                .connection
-                .query_row("SELECT value FROM settings WHERE key='session'", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default(),
+            session,
         })
     }
 
     pub fn set_artwork(&mut self, key: &str, cover: Option<&Path>) -> Result<()> {
         if let Some(path) = cover {
-            self.connection.execute("INSERT INTO artwork_overrides(key,cover) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET cover=excluded.cover", params![key, path.to_string_lossy()])?;
+            if let Some(playlist_id) = key
+                .strip_prefix("playlist:")
+                .and_then(|s| s.parse::<i64>().ok())
+            {
+                let exists: bool = self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE id=?)",
+                    [playlist_id],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    bail!("Playlist no longer exists");
+                }
+            }
+            self.connection.execute(
+                "INSERT INTO artwork_overrides(key,cover) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET cover=excluded.cover",
+                params![key, encode_path(path)],
+            )?;
         } else {
             self.connection
                 .execute("DELETE FROM artwork_overrides WHERE key=?", [key])?;
@@ -158,36 +363,52 @@ impl Library {
     }
 
     pub fn import_playlist(&mut self, name: &str, songs: &[Song]) -> Result<i64> {
+        let name = valid_name(name)?;
         // File reads complete before the transaction; insertion and entry order commit together.
         let tx = self.connection.transaction()?;
         tx.execute("INSERT INTO playlists(name) VALUES(?)", [name])?;
         let id = tx.last_insert_rowid();
         for (position, song) in songs.iter().enumerate() {
-            tx.execute("INSERT OR IGNORE INTO songs(path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,added_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                params![song.path.to_string_lossy(),song.title,song.artist,song.album,song.album_artist,song.genre,song.year,song.track,song.disc,song.duration,song.cover.as_ref().map(|p|p.to_string_lossy().into_owned()),now(),serde_json::to_string(&song.details)?])?;
-            tx.execute("INSERT INTO playlist_entries(playlist_id,song_id,position) SELECT ?,id,? FROM songs WHERE path=?", params![id,position as i64,song.path.to_string_lossy()])?;
+            let encoded = encode_path(&song.path);
+            tx.execute(
+                "INSERT OR IGNORE INTO songs(path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,added_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    encoded,
+                    song.title,
+                    song.artist,
+                    song.album,
+                    song.album_artist,
+                    song.genre,
+                    song.year,
+                    song.track,
+                    song.disc,
+                    song.duration,
+                    song.cover.as_deref().map(encode_path),
+                    now(),
+                    serde_json::to_string(&song.details)?
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO playlist_entries(playlist_id,song_id,position) SELECT ?,id,? FROM songs WHERE path=?",
+                params![id, position as i64, encoded],
+            )?;
         }
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn watch_config(&self) -> Result<(Vec<PathBuf>, bool)> {
+    pub fn watch_config(&self) -> Result<(Vec<PathBuf>, bool, Vec<PathBuf>)> {
         let roots = self
             .connection
             .prepare("SELECT path FROM roots ORDER BY path")?
-            .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
+            .query_map([], |r| Ok(decode_path(&r.get::<_, String>(0)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let preferences: Preferences = self
-            .connection
-            .query_row(
-                "SELECT value FROM settings WHERE key='preferences'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        Ok((roots, preferences.watch_folders))
+        let preferences: Preferences = read_json_setting(&self.connection, "preferences")?;
+        Ok((
+            roots,
+            preferences.watch_folders,
+            preferences.excluded_folders,
+        ))
     }
 
     pub fn add_root(&mut self, root: &Path) -> Result<()> {
@@ -197,26 +418,32 @@ impl Library {
         let root = dunce::canonicalize(root)?;
         self.connection.execute(
             "INSERT OR IGNORE INTO roots(path) VALUES(?)",
-            [root.to_string_lossy().as_ref()],
+            [encode_path(&root)],
         )?;
         Ok(())
     }
 
     pub fn remove_root(&mut self, root: &Path) -> Result<()> {
-        let snapshot = self.full_snapshot()?;
-        let remaining: Vec<_> = snapshot
-            .roots
-            .iter()
-            .filter(|p| p.as_path() != root)
-            .collect();
+        let roots: Vec<PathBuf> = self
+            .connection
+            .prepare("SELECT path FROM roots")?
+            .query_map([], |r| Ok(decode_path(&r.get::<_, String>(0)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let remaining: Vec<_> = roots.iter().filter(|p| p.as_path() != root).collect();
+        let existing: Vec<(i64, PathBuf)> = self
+            .connection
+            .prepare("SELECT id,path FROM songs")?
+            .query_map([], |r| {
+                Ok((r.get(0)?, decode_path(&r.get::<_, String>(1)?)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let tx = self.connection.transaction()?;
-        tx.execute(
-            "DELETE FROM roots WHERE path=?",
-            [root.to_string_lossy().as_ref()],
-        )?;
-        for song in &snapshot.songs {
-            if song.path.starts_with(root) && !remaining.iter().any(|p| song.path.starts_with(p)) {
-                tx.execute("DELETE FROM songs WHERE id=?", [song.id])?;
+        tx.execute("DELETE FROM roots WHERE path=?", [encode_path(root)])?;
+        for (id, path) in existing {
+            if path_starts_with(&path, root)
+                && !remaining.iter().any(|p| path_starts_with(&path, p))
+            {
+                tx.execute("DELETE FROM songs WHERE id=?", [id])?;
             }
         }
         tx.commit()?;
@@ -230,24 +457,44 @@ impl Library {
         seen: &HashSet<PathBuf>,
         prune: bool,
     ) -> Result<()> {
-        let old = if prune {
-            self.full_snapshot()?.songs
+        let old: Vec<(i64, PathBuf)> = if prune {
+            self.connection
+                .prepare("SELECT id,path FROM songs")?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, decode_path(&r.get::<_, String>(1)?)))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
         let tx = self.connection.transaction()?;
         for s in songs {
-            tx.execute("INSERT INTO songs(path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,added_at,metadata)
+            tx.execute(
+                "INSERT INTO songs(path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,added_at,metadata)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
                 ON CONFLICT(path) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,
                 album_artist=excluded.album_artist,genre=excluded.genre,year=excluded.year,track=excluded.track,
                 disc=excluded.disc,duration=excluded.duration,cover=excluded.cover,metadata=excluded.metadata",
-                params![s.path.to_string_lossy(),s.title,s.artist,s.album,s.album_artist,s.genre,s.year,s.track,s.disc,
-                    s.duration,s.cover.as_ref().map(|p|p.to_string_lossy().into_owned()),now(),serde_json::to_string(&s.details)?])?;
+                params![
+                    encode_path(&s.path),
+                    s.title,
+                    s.artist,
+                    s.album,
+                    s.album_artist,
+                    s.genre,
+                    s.year,
+                    s.track,
+                    s.disc,
+                    s.duration,
+                    s.cover.as_deref().map(encode_path),
+                    now(),
+                    serde_json::to_string(&s.details)?
+                ],
+            )?;
         }
-        for song in old {
-            if song.path.starts_with(root) && !seen.contains(&song.path) {
-                tx.execute("DELETE FROM songs WHERE id=?", [song.id])?;
+        for (id, path) in old {
+            if path_starts_with(&path, root) && !seen.contains(&path) {
+                tx.execute("DELETE FROM songs WHERE id=?", [id])?;
             }
         }
         tx.commit()?;
@@ -266,7 +513,10 @@ impl Library {
     pub fn add_many_to_playlist(&mut self, playlist: i64, songs: &[i64]) -> Result<()> {
         let tx = self.connection.transaction()?;
         for song in songs {
-            tx.execute("INSERT INTO playlist_entries(playlist_id,song_id,position) VALUES(?1,?2,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1))", params![playlist,song])?;
+            tx.execute(
+                "INSERT INTO playlist_entries(playlist_id,song_id,position) VALUES(?1,?2,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1))",
+                params![playlist, song],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -292,12 +542,35 @@ impl Library {
     }
 
     pub fn save_preferences(&mut self, prefs: &Preferences) -> Result<()> {
-        self.connection.execute("INSERT INTO settings(key,value) VALUES('preferences',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(prefs)?])?;
+        let sanitized = prefs.clone().sanitized();
+        self.connection.execute(
+            "INSERT INTO settings(key,value) VALUES('preferences',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&sanitized)?],
+        )?;
         Ok(())
     }
 
     pub fn save_session(&mut self, session: &QueueState) -> Result<()> {
-        self.connection.execute("INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(session)?])?;
+        self.connection.execute(
+            "INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(session)?],
+        )?;
+        Ok(())
+    }
+
+    /// Persist session and preferences atomically during ordered shutdown (CORE-005).
+    pub fn save_shutdown_state(&mut self, session: &QueueState, prefs: &Preferences) -> Result<()> {
+        let sanitized = prefs.clone().sanitized();
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(session)?],
+        )?;
+        tx.execute(
+            "INSERT INTO settings(key,value) VALUES('preferences',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&sanitized)?],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -323,36 +596,66 @@ impl Library {
         if old == new {
             return Ok(());
         }
+        let mut updated_prefs = snapshot.preferences.clone();
+        let mut prefs_changed = false;
+        for folder in &mut updated_prefs.excluded_folders {
+            if let Ok(rel) = folder.strip_prefix(old) {
+                *folder = new.join(rel);
+                prefs_changed = true;
+            }
+        }
+        let remapped_offsets = updated_prefs
+            .lyric_offsets
+            .into_iter()
+            .map(|(path, offset)| {
+                if let Ok(rel) = path.strip_prefix(old) {
+                    prefs_changed = true;
+                    (new.join(rel), offset)
+                } else {
+                    (path, offset)
+                }
+            })
+            .collect();
+        updated_prefs.lyric_offsets = remapped_offsets;
         let tx = self.connection.transaction()?;
         tx.execute(
             "INSERT OR IGNORE INTO roots(path) VALUES(?)",
-            [new.to_string_lossy().as_ref()],
+            [encode_path(&new)],
         )?;
-        tx.execute(
-            "DELETE FROM roots WHERE path=?",
-            [old.to_string_lossy().as_ref()],
-        )?;
+        tx.execute("DELETE FROM roots WHERE path=?", [encode_path(old)])?;
         for song in snapshot.songs {
             if let Ok(relative) = song.path.strip_prefix(old) {
                 let replacement = new.join(relative);
-                if replacement.is_file() {
-                    if self::destination_conflict(&tx, &replacement, song.id)? {
+                // Check symlink_metadata (matching WalkDir::follow_links(false)) so symlinks are
+                // not kept only to be pruned by the immediately following scan.
+                if std::fs::symlink_metadata(&replacement)
+                    .is_ok_and(|meta| meta.file_type().is_file())
+                {
+                    if destination_conflict(&tx, &replacement, song.id)? {
                         bail!(
                             "The destination already contains tracks in your library. Add it as a folder and remove the old folder instead."
                         );
                     }
+                    // Preserve cached metadata so ReplaceFolder without immediate scan keeps tags/lyrics.
                     tx.execute(
-                        "UPDATE songs SET path=?,metadata='{}' WHERE id=?",
-                        params![replacement.to_string_lossy(), song.id],
+                        "UPDATE songs SET path=? WHERE id=?",
+                        params![encode_path(&replacement), song.id],
                     )?;
                 } else if !snapshot
                     .roots
                     .iter()
-                    .any(|r| r != old && song.path.starts_with(r))
+                    .any(|r| r != old && path_starts_with(&song.path, r))
                 {
                     tx.execute("DELETE FROM songs WHERE id=?", [song.id])?;
                 }
             }
+        }
+        if prefs_changed {
+            let sanitized = updated_prefs.sanitized();
+            tx.execute(
+                "INSERT INTO settings(key,value) VALUES('preferences',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [serde_json::to_string(&sanitized)?],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -378,15 +681,22 @@ impl Library {
     }
 
     pub fn delete_playlist(&mut self, id: i64) -> Result<()> {
-        self.set_artwork(&format!("playlist:{id}"), None)?;
-        self.connection
-            .execute("DELETE FROM playlists WHERE id=?", [id])?;
+        let tx = self.connection.transaction()?;
+        tx.execute(
+            "DELETE FROM artwork_overrides WHERE key=?",
+            [format!("playlist:{id}")],
+        )?;
+        tx.execute("DELETE FROM playlists WHERE id=?", [id])?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn add_to_playlist(&mut self, playlist: i64, song: i64) -> Result<()> {
-        self.connection.execute("INSERT INTO playlist_entries(playlist_id,song_id,position)
-            VALUES(?1,?2,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1))", params![playlist,song])?;
+        self.connection.execute(
+            "INSERT INTO playlist_entries(playlist_id,song_id,position)
+            VALUES(?1,?2,(SELECT COALESCE(MAX(position)+1,0) FROM playlist_entries WHERE playlist_id=?1))",
+            params![playlist, song],
+        )?;
         Ok(())
     }
 
@@ -433,7 +743,7 @@ fn valid_name(name: &str) -> Result<&str> {
 fn destination_conflict(connection: &Connection, path: &Path, id: i64) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM songs WHERE path=? AND id!=?)",
-        params![path.to_string_lossy(), id],
+        params![encode_path(path), id],
         |r| r.get(0),
     )?)
 }

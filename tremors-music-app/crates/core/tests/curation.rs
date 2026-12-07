@@ -234,3 +234,68 @@ fn backup_restores_custom_artwork_and_maps_path_preferences() {
     assert!(backup::restore(&mut target, &paths, &request).is_err());
     assert_eq!(target.full_snapshot().unwrap().playlists.len(), 2);
 }
+
+#[test]
+fn backup_handles_missing_cover_cross_os_paths_and_legacy_byte_arrays() {
+    let temp = tempfile::tempdir().unwrap();
+    let old_win = std::path::PathBuf::from(r"C:\Users\Alice\Music");
+    let new_unix = temp.path().join("music");
+    let request = Restore {
+        backup: backup::Backup {
+            version: 1,
+            created_at: 0,
+            roots: vec![old_win.clone()],
+            preferences: Default::default(),
+            songs: vec![],
+            playlists: vec![],
+            artwork: vec![],
+        },
+        remap: Some((old_win, new_unix.clone())),
+        preferences: false,
+    };
+    assert_eq!(
+        request.path(std::path::Path::new(
+            r"c:\users\alice\music\Rock\track.flac"
+        )),
+        new_unix.join("Rock").join("track.flac")
+    );
+
+    // Legacy v1 JSON integer array for SavedArtwork.bytes must still deserialize cleanly.
+    let legacy_json = r#"{"artist":"Band","playlist":null,"bytes":[137,80,78,71]}"#;
+    let decoded: backup::SavedArtwork = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(decoded.bytes, b"\x89PNG");
+    // Re-serializing produces compact base64 string, not an integer array.
+    let reencoded = serde_json::to_string(&decoded).unwrap();
+    assert!(reencoded.contains("\"iVBORw==\""), "got {reencoded}");
+
+    // Missing cover file on disk must not abort backup::write.
+    let mut lib = Library::open(&temp.path().join("lib.sqlite")).unwrap();
+    add(&mut lib, &[temp.path().join("a.mp3")]);
+    lib.set_artwork("artist:Band", Some(&temp.path().join("deleted.png")))
+        .unwrap();
+    let out = temp.path().join("ok.tremors-backup");
+    backup::write(&lib, &out).unwrap();
+    let parsed = backup::read(&out).unwrap();
+    assert!(parsed.artwork.is_empty());
+
+    // Blank playlist name cannot be imported into SQLite.
+    assert!(lib.import_playlist("   ", &[]).is_err());
+
+    // Unix filename with colon at byte 1 round-trips cleanly through M3U.
+    #[cfg(not(windows))]
+    {
+        let song_path = temp.path().join("1: Intro.flac");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone.flac"),
+            &song_path,
+        )
+        .unwrap();
+        let song =
+            tremors_core::scanner::read_song(&song_path, &temp.path().join("covers")).unwrap();
+        let m3u = temp.path().join("colon.m3u8");
+        tremors_core::playlist_file::write(&m3u, &[song], true).unwrap();
+        let imported = tremors_core::playlist_file::read(&m3u).unwrap();
+        assert_eq!(imported.paths.len(), 1);
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    }
+}

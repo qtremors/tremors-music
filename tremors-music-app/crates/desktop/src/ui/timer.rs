@@ -38,12 +38,18 @@ impl MusicApp {
         let Some(timer) = &self.sleep_timer else {
             return false;
         };
+        let track_remaining = if self.duration.is_finite()
+            && self.duration > 0.
+            && self.position <= self.duration + 1.
+        {
+            Duration::try_from_secs_f64((self.duration - self.position).max(0.)).ok()
+        } else {
+            None
+        };
         let state = timer.state(
             Instant::now(),
             self.is_playing || self.loading,
-            Some(Duration::from_secs_f64(
-                (self.duration - self.position).max(0.),
-            )),
+            track_remaining,
         );
         let (label, gain) = match state {
             TimerState::Running { remaining, gain } => {

@@ -213,17 +213,47 @@ impl MusicApp {
                         ),
                         |row| {
                             let artist = song.artist.clone();
+                            let artist_kb = artist.clone();
                             let album = song.album.clone();
+                            let album_kb = album.clone();
                             let album_artist = song.album_artist.clone();
+                            let album_artist_kb = album_artist.clone();
+                            let artist_focus = self.collection_focus(
+                                &format!("track-artist-{}-{index}", self.page_revision),
+                                super::super::scrolling::FocusTarget::Table(index),
+                                window,
+                                cx,
+                            );
+                            let album_focus = self.collection_focus(
+                                &format!("track-album-{}-{index}", self.page_revision),
+                                super::super::scrolling::FocusTarget::Table(index),
+                                window,
+                                cx,
+                            );
                             row.child(
                                 div()
                                     .id(("track-artist", index))
+                                    .track_focus(&artist_focus)
+                                    .tab_index(0)
+                                    .key_context("CollectionCard")
+                                    .role(gpui_kit::accesskit::Role::Link)
+                                    .aria_label(format!("Artist {}", song.artist))
+                                    .focus(|d| d.text_color(cx.theme().primary))
                                     .w(px(120.))
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .cursor_pointer()
                                     .child(song.artist.clone())
+                                    .on_action(cx.listener(
+                                        move |this, _: &ActivateCollection, window, cx| {
+                                            this.navigate(
+                                                Page::Artist(artist_kb.clone()),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.navigate(Page::Artist(artist.clone()), window, cx)
                                     })),
@@ -231,12 +261,30 @@ impl MusicApp {
                             .child(
                                 div()
                                     .id(("track-album", index))
+                                    .track_focus(&album_focus)
+                                    .tab_index(0)
+                                    .key_context("CollectionCard")
+                                    .role(gpui_kit::accesskit::Role::Link)
+                                    .aria_label(format!("Album {}", song.album))
+                                    .focus(|d| d.text_color(cx.theme().primary))
                                     .w(px(140.))
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .cursor_pointer()
                                     .child(song.album.clone())
+                                    .on_action(cx.listener(
+                                        move |this, _: &ActivateCollection, window, cx| {
+                                            this.navigate(
+                                                Page::Album(
+                                                    album_kb.clone(),
+                                                    album_artist_kb.clone(),
+                                                ),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.navigate(
                                             Page::Album(album.clone(), album_artist.clone()),
@@ -264,6 +312,11 @@ impl MusicApp {
                                     icon.text_color(cx.theme().primary)
                                 }),
                             )
+                            .accessibility_label(if song.favorite {
+                                format!("Remove {} from favorites", song.title)
+                            } else {
+                                format!("Add {} to favorites", song.title)
+                            })
                             .selected(song.favorite)
                             .toggled(song.favorite)
                             .tooltip(if song.favorite {
@@ -283,7 +336,9 @@ impl MusicApp {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::ChevronUp))
+                                .accessibility_label("Move track up")
                                 .tooltip("Move up")
+                                .disabled(index == 0)
                                 .on_click(cx.listener(move |this, _, _, _| {
                                     this.send_library(LibraryCommand::MoveEntry(
                                         playlist, entry, -1,
@@ -295,7 +350,9 @@ impl MusicApp {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::ChevronDown))
+                                .accessibility_label("Move track down")
                                 .tooltip("Move down")
+                                .disabled(index + 1 >= self.rows.len())
                                 .on_click(cx.listener(move |this, _, _, _| {
                                     this.send_library(LibraryCommand::MoveEntry(playlist, entry, 1))
                                 })),
@@ -305,6 +362,7 @@ impl MusicApp {
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::X))
+                                .accessibility_label("Remove from playlist")
                                 .tooltip("Remove this playlist entry")
                                 .on_click(cx.listener(move |this, _, _, _| {
                                     this.send_library(LibraryCommand::RemoveEntry(entry))
@@ -316,12 +374,14 @@ impl MusicApp {
                         ("queue-up", -1, IconName::ChevronUp),
                         ("queue-down", 1, IconName::ChevronDown),
                     ] {
+                        let action_label = if delta < 0 { "Move up" } else { "Move down" };
                         row = row.child(
                             Button::new((label, index))
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(icon))
-                                .tooltip(if delta < 0 { "Move up" } else { "Move down" })
+                                .accessibility_label(action_label)
+                                .tooltip(action_label)
                                 .disabled(
                                     (delta < 0 && qindex == 0)
                                         || (delta > 0 && qindex + 1 >= self.queue.len()),
@@ -342,6 +402,7 @@ impl MusicApp {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::X))
+                            .accessibility_label("Remove from queue")
                             .tooltip("Remove from queue")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let was_playing = this.is_playing || this.loading;
@@ -374,18 +435,23 @@ impl MusicApp {
                         .on_drag(drag, |info: &RowDrag, _, _, cx| cx.new(|_| info.clone()))
                         .on_drop(cx.listener(move |this, drag: &RowDrag, _, cx| {
                             if let (Some(from), Some(to)) = (drag.queue_index, queue_index) {
-                                this.queue.move_to(from, to);
-                                this.persist_queue();
-                                this.rebuild();
+                                if from != to {
+                                    this.queue.move_to(from, to);
+                                    this.persist_queue();
+                                    this.rebuild();
+                                }
                             } else if let (Some((pl, entry)), Some((target_pl, target_entry))) =
                                 (drag.playlist, playlist)
                                 && pl == target_pl
+                                && entry != target_entry
                                 && let Some(playlist) =
                                     this.snapshot.playlists.iter().find(|p| p.id == pl)
                             {
                                 let from = playlist.entries.iter().position(|e| e.id == entry);
                                 let to = playlist.entries.iter().position(|e| e.id == target_entry);
-                                if let (Some(from), Some(to)) = (from, to) {
+                                if let (Some(from), Some(to)) = (from, to)
+                                    && from != to
+                                {
                                     this.send_library(LibraryCommand::MoveEntry(
                                         pl,
                                         entry,
@@ -468,6 +534,7 @@ impl MusicApp {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::Ellipsis))
+                        .accessibility_label(format!("Track actions for {}", song.title))
                         .tooltip("Track actions")
                         .dropdown_menu(build_menu.clone()),
                 )

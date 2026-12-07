@@ -3,15 +3,25 @@
 
 //! Disk operations run on the library worker, never on the UI thread.
 use super::{LibraryCommand as Command, LibraryEvent as Event};
-use crate::{library::Library, metadata, playlist_file, scanner, settings::AppPaths};
+use crate::{
+    library::Library,
+    metadata, playlist_file, scanner,
+    settings::{AppPaths, path_starts_with},
+};
 use anyhow::{Context, Result, ensure};
-use std::time::Duration;
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+pub(super) struct Outcome {
+    pub event: Event,
+    pub mutates_library: bool,
+    pub modified_music_files: bool,
+}
 
 pub(super) fn execute(
     command: &Command,
     library: &mut Library,
     paths: &AppPaths,
-) -> Option<Result<Event>> {
+) -> Option<Result<Outcome>> {
     if !matches!(
         command,
         Command::Backup(_)
@@ -31,34 +41,44 @@ pub(super) fn execute(
     Some((|| match command {
         Command::Backup(path) => {
             crate::backup::write(library, path)?;
-            Ok(Event::OperationFinished {
-                message: "Curation backup saved.".into(),
-                warnings: vec![],
+            Ok(Outcome {
+                event: Event::OperationFinished {
+                    message: "Curation backup saved.".into(),
+                    warnings: vec![],
+                },
+                mutates_library: false,
+                modified_music_files: false,
             })
         }
-        Command::ReadBackup(path) => Ok(Event::BackupLoaded(Box::new(crate::backup::read(path)?))),
-        Command::RestoreBackup(restore) => Ok(Event::BackupRestored {
-            warnings: crate::backup::restore(library, paths, restore)?,
-            preferences: restore.preferences.then(|| restore.restored_preferences()),
+        Command::ReadBackup(path) => Ok(Outcome {
+            event: Event::BackupLoaded(Box::new(crate::backup::read(path)?)),
+            mutates_library: false,
+            modified_music_files: false,
+        }),
+        Command::RestoreBackup(restore) => Ok(Outcome {
+            event: Event::BackupRestored {
+                warnings: crate::backup::restore(library, paths, restore)?,
+                preferences: restore.preferences.then(|| restore.restored_preferences()),
+            },
+            mutates_library: true,
+            modified_music_files: false,
         }),
         Command::ReadLyrics(id) => {
-            let snapshot = library.full_snapshot()?;
-            let song = snapshot
-                .songs
-                .iter()
-                .find(|s| s.id == *id)
+            let song = library
+                .get_song(*id)?
                 .context("Track is no longer in the library")?;
-            Ok(Event::LyricsLoaded(crate::lyrics::file::read(song)?))
+            Ok(Outcome {
+                event: Event::LyricsLoaded(crate::lyrics::file::read(&song)?),
+                mutates_library: false,
+                modified_music_files: false,
+            })
         }
         Command::SaveLyrics(document) => {
-            let snapshot = library.full_snapshot()?;
-            let song = snapshot
-                .songs
-                .iter()
-                .find(|s| s.id == document.song_id)
+            let song = library
+                .get_song(document.song_id)?
                 .context("Track is no longer in the library")?;
             ensure!(
-                ["lrc", "ttml", "txt"]
+                ["lrc", "LRC", "ttml", "TTML", "txt", "TXT"]
                     .into_iter()
                     .any(|ext| song.path.with_extension(ext) == document.path),
                 "Track changed location; reopen the lyric editor."
@@ -71,33 +91,34 @@ pub(super) fn execute(
                 &Default::default(),
                 false,
             )?;
-            Ok(Event::LyricsLoaded(crate::lyrics::file::read(
-                &crate::model::Song {
+            Ok(Outcome {
+                event: Event::LyricsSaved(crate::lyrics::file::read(&crate::model::Song {
                     id: document.song_id,
                     ..song
-                },
-            )?))
+                })?),
+                mutates_library: true,
+                modified_music_files: true,
+            })
         }
         Command::ReadMetadata(id) => {
-            let snapshot = library.full_snapshot()?;
-            let song = snapshot
-                .songs
-                .iter()
-                .find(|s| s.id == *id)
+            let song = library
+                .get_song(*id)?
                 .context("Track is no longer in the library")?;
-            Ok(Event::MetadataLoaded(Box::new(metadata::read(
-                *id,
-                &song.path,
-                &paths.covers,
-            )?)))
+            Ok(Outcome {
+                event: Event::MetadataLoaded(Box::new(metadata::read(
+                    *id,
+                    &song.path,
+                    &paths.covers,
+                )?)),
+                mutates_library: false,
+                modified_music_files: false,
+            })
         }
         Command::SaveMetadata(document, release) => {
             ensure!(
                 library
-                    .full_snapshot()?
-                    .songs
-                    .iter()
-                    .any(|s| s.id == document.song_id && s.path == document.path),
+                    .get_song(document.song_id)?
+                    .is_some_and(|s| s.path == document.path),
                 "Track changed location or left the library. Reopen the editor."
             );
             if let Some(release) = release {
@@ -113,56 +134,112 @@ pub(super) fn execute(
                 &Default::default(),
                 false,
             )?;
-            Ok(Event::MetadataSaved(Box::new(metadata::read(
-                document.song_id,
-                &document.path,
-                &paths.covers,
-            )?)))
+            Ok(Outcome {
+                event: Event::MetadataSaved(Box::new(metadata::read(
+                    document.song_id,
+                    &document.path,
+                    &paths.covers,
+                )?)),
+                mutates_library: true,
+                modified_music_files: true,
+            })
         }
-        Command::LoadPicture(id, path) => Ok(Event::PictureLoaded(
-            *id,
-            metadata::load_artwork(path, &paths.covers)?,
-        )),
+        Command::LoadPicture(id, path) => Ok(Outcome {
+            event: Event::PictureLoaded(*id, metadata::load_artwork(path, &paths.covers)?),
+            mutates_library: false,
+            modified_music_files: false,
+        }),
         Command::SetArtwork(key, path) => {
             let cover = path
                 .as_ref()
-                .map(|p| metadata::load_artwork(p, &paths.covers))
-                .transpose()?
-                .and_then(|a| a.preview);
+                .map(|p| metadata::cache_artwork_file(p, &paths.covers))
+                .transpose()?;
             library.set_artwork(key, cover.as_deref())?;
-            Ok(Event::OperationFinished {
-                message: "Artwork updated.".into(),
-                warnings: vec![],
+            Ok(Outcome {
+                event: Event::OperationFinished {
+                    message: "Artwork updated.".into(),
+                    warnings: vec![],
+                },
+                mutates_library: true,
+                modified_music_files: false,
             })
         }
         Command::ImportPlaylist(path) => {
             let imported = playlist_file::read(path)?;
             let snapshot = library.full_snapshot()?;
+            let by_path: HashMap<_, _> = snapshot
+                .songs
+                .iter()
+                .map(|s| (s.path.as_path(), s))
+                .collect();
+            let mut newly_read: HashMap<PathBuf, crate::model::Song> = HashMap::new();
             let mut warnings = imported.warnings;
+            let mut suppressed = 0usize;
+            let mut push_warn = |msg: String| {
+                if warnings.len() < 100 {
+                    warnings.push(msg);
+                } else {
+                    suppressed += 1;
+                }
+            };
             let mut songs = Vec::new();
-            for path in imported.paths {
-                if let Some(song) = snapshot.songs.iter().find(|s| s.path == path) {
-                    songs.push(song.clone());
+            for entry_path in imported.paths {
+                if let Some(song) = by_path.get(entry_path.as_path()) {
+                    songs.push((*song).clone());
                     continue;
                 }
-                match scanner::read_song(&path, &paths.covers) {
-                    Ok(song) => songs.push(song),
-                    Err(error) => warnings.push(format!("{}: {error:#}", path.display())),
+                if !scanner::supported(&entry_path) {
+                    push_warn(format!(
+                        "Unsupported audio format: {}",
+                        entry_path.display()
+                    ));
+                    continue;
                 }
+                if snapshot.preferences.is_path_excluded(&entry_path) {
+                    push_warn(format!("Excluded folder skipped: {}", entry_path.display()));
+                    continue;
+                }
+                if !snapshot.roots.is_empty()
+                    && !snapshot
+                        .roots
+                        .iter()
+                        .any(|root| path_starts_with(&entry_path, root))
+                {
+                    push_warn(format!("Outside music folders: {}", entry_path.display()));
+                    continue;
+                }
+                if let Some(cached) = newly_read.get(&entry_path) {
+                    songs.push(cached.clone());
+                    continue;
+                }
+                match scanner::read_song(&entry_path, &paths.covers) {
+                    Ok(song) => {
+                        newly_read.insert(entry_path, song.clone());
+                        songs.push(song);
+                    }
+                    Err(error) => push_warn(format!("{}: {error:#}", entry_path.display())),
+                }
+            }
+            if suppressed > 0 {
+                warnings.push(format!("... and {suppressed} more import warnings"));
             }
             ensure!(
                 !songs.is_empty(),
                 "No supported music files could be imported"
             );
             library.import_playlist(&imported.name, &songs)?;
-            Ok(Event::OperationFinished {
-                message: format!(
-                    "Imported {} tracks into {}. {} warnings.",
-                    songs.len(),
-                    imported.name,
-                    warnings.len()
-                ),
-                warnings,
+            Ok(Outcome {
+                event: Event::OperationFinished {
+                    message: format!(
+                        "Imported {} tracks into {}. {} warnings.",
+                        songs.len(),
+                        imported.name,
+                        warnings.len()
+                    ),
+                    warnings,
+                },
+                mutates_library: true,
+                modified_music_files: false,
             })
         }
         Command::ExportPlaylist(id, path, relative) => {
@@ -172,15 +249,20 @@ pub(super) fn execute(
                 .iter()
                 .find(|p| p.id == *id)
                 .context("Playlist no longer exists")?;
+            let by_id: HashMap<_, _> = snapshot.songs.iter().map(|s| (s.id, s)).collect();
             let songs: Vec<_> = playlist
                 .entries
                 .iter()
-                .filter_map(|e| snapshot.songs.iter().find(|s| s.id == e.song_id).cloned())
+                .filter_map(|e| by_id.get(&e.song_id).map(|s| (*s).clone()))
                 .collect();
             playlist_file::write(path, &songs, *relative)?;
-            Ok(Event::OperationFinished {
-                message: format!("Exported {} tracks to {}", songs.len(), path.display()),
-                warnings: vec![],
+            Ok(Outcome {
+                event: Event::OperationFinished {
+                    message: format!("Exported {} tracks to {}", songs.len(), path.display()),
+                    warnings: vec![],
+                },
+                mutates_library: false,
+                modified_music_files: false,
             })
         }
         _ => unreachable!(),

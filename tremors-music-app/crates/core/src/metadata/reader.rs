@@ -24,11 +24,23 @@ pub fn read(song_id: i64, path: &Path, covers: &Path) -> Result<MetadataDocument
         else {
             continue;
         };
-        if key.map_key(tag.tag_type()).is_none()
-            || fields.iter().any(|field: &MetadataField| {
+        if key.map_key(tag.tag_type()).is_none() {
+            continue;
+        }
+        // TrackNumber/TrackTotal and DiscNumber/DiscTotal share native frame keys (TRCK/TPOS,
+        // trkn/disk) in ID3v2 and MP4 but represent distinct editor fields.
+        let paired_numeric = matches!(
+            key,
+            ItemKey::TrackNumber | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal
+        );
+        let duplicate_slot = if paired_numeric {
+            fields.iter().any(|field: &MetadataField| field.key == key)
+        } else {
+            fields.iter().any(|field: &MetadataField| {
                 field.key.map_key(tag.tag_type()) == key.map_key(tag.tag_type())
             })
-        {
+        };
+        if duplicate_slot {
             continue;
         }
         let items: Vec<_> = tag
@@ -56,15 +68,19 @@ pub fn read(song_id: i64, path: &Path, covers: &Path) -> Result<MetadataDocument
             }
         }
     }
+    let mut accounted: Vec<TagItem> = fields.iter().filter_map(|f| f.original.clone()).collect();
     for item in tag.items() {
         if item
             .value()
             .text()
             .or_else(|| item.value().locator())
             .is_some()
-            && !fields.iter().any(|f| f.original.as_ref() == Some(item))
         {
-            fields.push(field(item.clone()));
+            if let Some(pos) = accounted.iter().position(|existing| existing == item) {
+                accounted.swap_remove(pos);
+            } else {
+                fields.push(field(item.clone()));
+            }
         }
     }
     let pictures = tag
@@ -89,9 +105,7 @@ pub fn read(song_id: i64, path: &Path, covers: &Path) -> Result<MetadataDocument
         tag_type: tag.tag_type(),
         original_pictures: tag.pictures().to_vec(),
         stamp: before,
-        has_sidecar_lyrics: ["lrc", "ttml", "txt"]
-            .into_iter()
-            .any(|ext| path.with_extension(ext).is_file()),
+        has_sidecar_lyrics: crate::lyrics::file::find_sidecar(path).is_some(),
     })
 }
 
@@ -114,7 +128,7 @@ fn field(item: TagItem) -> MetadataField {
     }
 }
 
-pub fn load_artwork(path: &Path, covers: &Path) -> Result<Artwork> {
+fn read_artwork_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(20 * 1024 * 1024 + 1)
@@ -123,12 +137,30 @@ pub fn load_artwork(path: &Path, covers: &Path) -> Result<Artwork> {
         bytes.len() <= 20 * 1024 * 1024,
         "Artwork must be 20 MiB or smaller"
     );
+    Ok(bytes)
+}
+
+pub fn cache_artwork_file(path: &Path, covers: &Path) -> Result<PathBuf> {
+    let bytes = read_artwork_bytes(path)?;
+    scanner::cache_cover(&bytes, covers)
+}
+
+pub fn load_artwork(path: &Path, covers: &Path) -> Result<Artwork> {
+    let bytes = read_artwork_bytes(path)?;
     let preview = scanner::cache_cover(&bytes, covers)?;
     let mut picture = match Picture::from_reader(&mut std::io::Cursor::new(&bytes)) {
         Ok(picture) => picture,
         Err(_) => {
-            // Convert local images unsupported by native picture tags to lossless PNG.
-            let image = image::load_from_memory(&bytes)?;
+            // Convert local images unsupported by native picture tags (e.g. WebP) to PNG with
+            // bounded decode limits matching scanner::cache_cover.
+            let mut reader =
+                image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16_384);
+            limits.max_image_height = Some(16_384);
+            limits.max_alloc = Some(128 * 1024 * 1024);
+            reader.limits(limits);
+            let image = reader.decode()?;
             let mut png = std::io::Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png)?;
             ensure!(

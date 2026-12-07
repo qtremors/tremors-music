@@ -24,24 +24,82 @@ impl Render for MusicApp {
         self.gallery_columns = ((f32::from(window.viewport_size().width) - 272.) / 192.)
             .floor()
             .clamp(3., 6.) as usize;
-        let header = self.render_header(cx);
-        let content = self.render_content(window, cx);
-        let content = div().flex_1().min_h_0().flex().flex_col().child(content);
-        let content = motion::enter(
-            content,
-            ("page-enter", self.page_revision),
-            self.preferences.reduce_motion,
-        );
-        let sidebar = self.render_sidebar(window, cx);
-        let player = self.render_player(cx);
         let overlay = self.render_overlay(window, cx);
-        let immersive = self.render_fullscreen(window, cx).map(|content| {
-            motion::enter(
-                div().flex_1().min_h_0().flex().flex_col().child(content),
-                "fullscreen-enter",
-                self.preferences.reduce_motion,
+        let (chrome, immersive) = if self.immersive {
+            (
+                None,
+                self.render_fullscreen(window, cx).map(|content| {
+                    motion::enter(
+                        div().flex_1().min_h_0().flex().flex_col().child(content),
+                        "fullscreen-enter",
+                        self.preferences.reduce_motion,
+                    )
+                }),
             )
-        });
+        } else {
+            let header = self.render_header(cx);
+            let content = self.render_content(window, cx);
+            let content = div().flex_1().min_h_0().flex().flex_col().child(content);
+            let content = motion::enter(
+                content,
+                ("page-enter", self.page_revision),
+                self.preferences.reduce_motion,
+            );
+            let sidebar = self.render_sidebar(window, cx);
+            let player = self.render_player(cx);
+            let chrome = div().flex_1().min_h_0().flex().child(sidebar).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(player)
+                    .child(header)
+                    .child(content)
+                    .child(
+                        div()
+                            .px_6()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(self.status.clone()),
+                            )
+                            .when(self.scanning, |d| {
+                                d.child(
+                                    Button::new("status-cancel-scan")
+                                        .ghost()
+                                        .small()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.library.cancel.store(true, Ordering::Relaxed)
+                                        })),
+                                )
+                            })
+                            .when(!self.warnings.is_empty(), |d| {
+                                d.child(
+                                    Button::new("show-warnings")
+                                        .ghost()
+                                        .small()
+                                        .label("View warnings")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate(Page::Folders, window, cx)
+                                        })),
+                                )
+                            }),
+                    ),
+            );
+            (Some(chrome), None)
+        };
 
         div()
             .size_full()
@@ -64,6 +122,18 @@ impl Render for MusicApp {
                     })
                 {
                     window.focus(&this.focus, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.overlay.is_none()
+                    && event.keystroke.key == "space"
+                    && !event.keystroke.modifiers.modified()
+                    && window.focused(cx).as_ref() == Some(&this.focus)
+                {
+                    this.toggle();
+                    this.rebuild();
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .key_context(if self.overlay.is_some() {
@@ -124,6 +194,9 @@ impl Render for MusicApp {
                 this.go_back(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if this.metadata_busy() {
+                    return;
+                }
                 this.navigate(Page::Search, window, cx);
                 if this.page == Page::Search {
                     this.search.update(cx, |input, cx| input.focus(window, cx));
@@ -140,63 +213,7 @@ impl Render for MusicApp {
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))
-            .when(!self.immersive, |root| {
-                root.child(
-                    div().flex_1().min_h_0().flex().child(sidebar).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(player)
-                            .child(header)
-                            .child(content)
-                            .child(
-                                div()
-                                    .px_6()
-                                    .py_2()
-                                    .border_t_1()
-                                    .border_color(cx.theme().border)
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(self.status.clone()),
-                                    )
-                                    .when(self.scanning, |d| {
-                                        d.child(
-                                            Button::new("status-cancel-scan")
-                                                .ghost()
-                                                .small()
-                                                .label("Cancel")
-                                                .on_click(cx.listener(|this, _, _, _| {
-                                                    this.library
-                                                        .cancel
-                                                        .store(true, Ordering::Relaxed)
-                                                })),
-                                        )
-                                    })
-                                    .when(!self.warnings.is_empty(), |d| {
-                                        d.child(
-                                            Button::new("show-warnings")
-                                                .ghost()
-                                                .small()
-                                                .label("View warnings")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.navigate(Page::Folders, window, cx)
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    ),
-                )
-            })
+            .children(chrome)
             .children(immersive)
             .children(overlay)
     }

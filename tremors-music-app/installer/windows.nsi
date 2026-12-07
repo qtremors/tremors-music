@@ -58,10 +58,6 @@ Function .onInit
         SetErrorLevel 1
         Abort
     supported:
-    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
-    ${If} $0 != ""
-        StrCpy $INSTDIR $0
-    ${EndIf}
 FunctionEnd
 
 Section "Tremors Music"

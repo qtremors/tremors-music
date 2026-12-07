@@ -46,25 +46,40 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
             "{} contains a null character",
             field.label
         );
-        if !field.value.is_empty()
-            && matches!(
-                field.key,
-                ItemKey::TrackNumber
-                    | ItemKey::TrackTotal
-                    | ItemKey::DiscNumber
-                    | ItemKey::DiscTotal
-            )
-        {
-            field
-                .value
-                .trim()
+        let is_track_disc = matches!(
+            field.key,
+            ItemKey::TrackNumber | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal
+        );
+        let value = if is_track_disc {
+            field.value.trim()
+        } else {
+            field.value.as_str()
+        };
+        if !value.is_empty() && is_track_disc {
+            let number = value
                 .parse::<u32>()
                 .with_context(|| format!("{} must be a whole number", field.label))?;
+            if document.tag_type == TagType::Mp4Ilst {
+                ensure!(
+                    (1..=u16::MAX as u32).contains(&number),
+                    "{} must be between 1 and {} in MP4/M4A files",
+                    field.label,
+                    u16::MAX
+                );
+            }
         }
         if let Some(original) = &field.original {
-            tag.retain(|item| item != original);
+            let mut removed = false;
+            tag.retain(|item| {
+                if !removed && item == original {
+                    removed = true;
+                    false
+                } else {
+                    true
+                }
+            });
         }
-        if field.value.is_empty() {
+        if value.is_empty() {
             continue;
         }
         let locator = field
@@ -74,9 +89,9 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
         let mut item = TagItem::new(
             field.key,
             if locator {
-                ItemValue::Locator(field.value.clone())
+                ItemValue::Locator(value.to_owned())
             } else {
-                ItemValue::Text(field.value.clone())
+                ItemValue::Text(value.to_owned())
             },
         );
         if let Some(original) = &field.original {
@@ -112,12 +127,32 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
     }
     let parent = path
         .parent()
-        .context("Music file has no parent directory")?;
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    std::fs::copy(path, temporary.path())
-        .context("Cannot create a working copy of the music file")?;
+    // Copy through the open temp handle rather than std::fs::copy(path, temp.path()), which
+    // triggers ERROR_SHARING_VIOLATION on Windows because NamedTempFile keeps its handle open.
+    {
+        let mut source = std::fs::File::open(path).context("Cannot open music file for editing")?;
+        std::io::copy(&mut source, temporary.as_file_mut())
+            .context("Cannot create a working copy of the music file")?;
+        if let Ok(meta) = source.metadata() {
+            let _ = temporary.as_file().set_permissions(meta.permissions());
+        }
+    }
+    temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+    let expected_empty = tag.is_empty();
     tag.save_to(temporary.as_file_mut(), WriteOptions::default())
         .context("Metadata could not be written; original file was kept")?;
+    if expected_empty {
+        if file.file_type() == lofty::file::FileType::Wav && file.tag(TagType::RiffInfo).is_some() {
+            temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+            let _ = TagType::RiffInfo.remove_from(temporary.as_file_mut(), WriteOptions::default());
+        } else if document.tag_type == TagType::Id3v2 && file.tag(TagType::Id3v1).is_some() {
+            temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+            let _ = TagType::Id3v1.remove_from(temporary.as_file_mut(), WriteOptions::default());
+        }
+    }
     temporary.as_file_mut().seek(SeekFrom::Start(0))?;
     let verified = lofty::read_from(temporary.as_file_mut())
         .context("Edited file did not pass validation; original file was kept")?;
@@ -125,36 +160,61 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
         verified.file_type() == file.file_type(),
         "Edited file changed format; original file was kept"
     );
-    let written = verified
-        .tag(document.tag_type)
-        .context("Edited tags could not be read back")?;
     ensure!(
         verified.properties().sample_rate() == file.properties().sample_rate()
             && verified.properties().channels() == file.properties().channels(),
         "Edited audio properties changed; original file was kept"
     );
+    // Lofty removes empty ID3v2 / MP4 ilst tags from disk when all fields and pictures are cleared.
+    let written = match verified.tag(document.tag_type) {
+        Some(written) => Some(written),
+        None if expected_empty => None,
+        None => anyhow::bail!("Edited tags could not be read back"),
+    };
     for field in &document.fields {
         let original = field
             .original
             .as_ref()
             .and_then(|item| item.value().text().or_else(|| item.value().locator()))
             .unwrap_or_default();
-        if field.value == original || field.value.is_empty() {
+        let is_track_disc = matches!(
+            field.key,
+            ItemKey::TrackNumber | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal
+        );
+        let expected = if is_track_disc {
+            field.value.trim()
+        } else {
+            field.value.as_str()
+        };
+        if field.value == original || expected.is_empty() {
             continue;
         }
+        let Some(written) = written else {
+            anyhow::bail!(
+                "{} did not round trip in this file format; original file was kept",
+                field.label
+            );
+        };
         let matches = written
             .items()
             .filter(|item| {
-                item.key().map_key(document.tag_type) == field.key.map_key(document.tag_type)
+                if is_track_disc {
+                    item.key() == field.key
+                } else {
+                    item.key() == field.key
+                        || item.key().map_key(document.tag_type)
+                            == field.key.map_key(document.tag_type)
+                }
             })
             .filter_map(|item| item.value().text().or_else(|| item.value().locator()))
             .any(|value| {
-                value == field.value
+                value == expected
                     || (field.key.is_numeric()
                         && value
+                            .trim()
                             .parse::<u64>()
                             .ok()
-                            .zip(field.value.parse::<u64>().ok())
+                            .zip(expected.parse::<u64>().ok())
                             .is_some_and(|(a, b)| a == b))
             });
         ensure!(
@@ -164,10 +224,10 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
         );
     }
     if pictures != document.original_pictures {
+        let written_pictures = written.map_or(&[][..], |t| t.pictures());
         ensure!(
-            written.pictures().len() == pictures.len()
-                && written
-                    .pictures()
+            written_pictures.len() == pictures.len()
+                && written_pictures
                     .iter()
                     .zip(&pictures)
                     .all(|(a, b)| a.data() == b.data()

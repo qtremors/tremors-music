@@ -103,6 +103,16 @@ impl MusicApp {
         if self.page != Page::Metadata(document.song_id) {
             return;
         }
+        // Never allow a stale ReadMetadata response to overwrite active unsaved edits or an in-flight save.
+        if !saved
+            && self
+                .metadata
+                .as_ref()
+                .is_some_and(|e| e.document.song_id == document.song_id && (e.dirty || e.saving))
+        {
+            return;
+        }
+        self.metadata_error = None;
         if saved {
             self.status = "Metadata saved to file.".into();
         }
@@ -156,14 +166,15 @@ impl MusicApp {
         if editor.saving {
             return;
         }
-        let Some((key, _)) = editor.document.available_fields().get(index).cloned() else {
+        let Some((key, label)) = editor.document.available_fields().get(index).cloned() else {
             return;
         };
         if let Err(error) = editor.document.add_field(key) {
             editor.message = error.to_string();
             return;
         }
-        let (input, subscription) = self.metadata_input("", false, window, cx);
+        let multiline = label.contains("lyrics") || label == "Comment";
+        let (input, subscription) = self.metadata_input("", multiline, window, cx);
         let editor = self.metadata.as_mut().unwrap();
         editor.inputs.push(input);
         editor.subscriptions.push(subscription);

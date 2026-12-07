@@ -389,5 +389,14 @@ fn album_replaygain_selects_album_tags_and_falls_back_to_track_peaks() {
     assert_eq!(replay_gain(&details, true, true), 1.25);
     details.tags.remove("ReplayGain album");
     assert!((replay_gain(&details, true, true) - 0.5011872).abs() < 0.0001);
+    // Invalid album tag falls back to track gain, and no-space dB suffix parses cleanly.
+    details.tags.insert("ReplayGain album".into(), "N/A".into());
+    details
+        .tags
+        .insert("ReplayGain track".into(), "-6dB".into());
+    assert!((replay_gain(&details, true, true) - 0.5011872).abs() < 0.0001);
+    // Non-ASCII short tag must not panic on UTF-8 boundary slicing.
+    details.tags.insert("ReplayGain track".into(), "1é".into());
+    assert_eq!(replay_gain(&details, true, false), 1.);
     assert_eq!(replay_gain(&details, false, true), 1.);
 }

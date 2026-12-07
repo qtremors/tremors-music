@@ -43,7 +43,7 @@ const COMMON: &[(&str, &str)] = &[
     ("ReplayGainAlbumGain", "ReplayGain album gain"),
     ("ReplayGainAlbumPeak", "ReplayGain album peak"),
     ("Lyrics", "Embedded lyrics"),
-    ("UnsyncLyrics", "Embedded lyrics"),
+    ("UnsyncLyrics", "Unsynced lyrics"),
 ];
 
 #[derive(Clone, Debug)]
@@ -123,5 +123,5 @@ impl MetadataDocument {
 
 mod reader;
 mod writer;
-pub use reader::{load_artwork, read};
+pub use reader::{cache_artwork_file, load_artwork, read};
 pub use writer::save;

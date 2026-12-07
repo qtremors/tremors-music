@@ -26,6 +26,13 @@ impl MusicApp {
             Overlay::Details(_) => "Track details",
             Overlay::RelocateFolder(_) => "Relocate music folder",
         };
+        let dismiss_label = match &overlay {
+            Overlay::Details(_)
+            | Overlay::SleepTimer
+            | Overlay::AddToPlaylist(_)
+            | Overlay::AddManyToPlaylist(_) => "Close",
+            _ => "Cancel",
+        };
         let mut panel = div()
             .occlude()
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -39,7 +46,6 @@ impl MusicApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.close_overlay(window, cx);
-                    window.focus(&this.focus, cx);
                     cx.notify();
                 }),
             ));
@@ -189,26 +195,60 @@ impl MusicApp {
                     );
             }
 
-            Overlay::RelocateFolder(old) => {
-                content=content.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Relocate music folder"))
+            Overlay::RelocateFolder(_) => {
+                let empty = self.relocate_path.read(cx).value().trim().is_empty();
+                content = content
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Relocate music folder"),
+                    )
                     .child("Choose the new location for this folder. Tracks found at matching relative paths keep their playlists and favorites.")
-                    .child(inputs::field(&self.folder_path))
-                    .child(Button::new("confirm-relocate").primary().label("Save and scan").on_click(cx.listener(move |this, _, window, cx| {
-                        let path=this.folder_path.read(cx).value().trim().to_owned();
-                        if path.is_empty() {return;}
-                        this.library.cancel.store(false,Ordering::Relaxed);this.scanning=true;
-                        this.send_library(LibraryCommand::RelocateAndScan(old.clone(),PathBuf::from(path)));this.close_overlay(window,cx);cx.notify();
-                    })));
+                    .child(inputs::field(&self.relocate_path))
+                    .child(
+                        Button::new("confirm-relocate")
+                            .primary()
+                            .label("Save and scan")
+                            .disabled(self.scanning || empty)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_relocate_folder(window, cx)
+                            })),
+                    );
             }
 
             Overlay::Reset(all) => {
-                content=content.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Reset your library?"))
+                content = content
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Reset your library?"),
+                    )
                     .child("Playlists, favorites and play counts will be removed. Your music files remain untouched.")
-                    .child(Button::new("confirm-reset").danger().label("Reset library").on_click(cx.listener(move |this, _, window, cx| {
-                        this.queue.clear();this.stop();this.send_library(LibraryCommand::Reset(all));this.close_overlay(window,cx);cx.notify();
-                    })));
+                    .child(
+                        Button::new("confirm-reset")
+                            .danger()
+                            .label("Reset library")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.queue.clear();
+                                this.stop();
+                                this.send_library(LibraryCommand::Reset(all));
+                                this.close_overlay(window, cx);
+                                cx.notify();
+                            })),
+                    );
             }
             Overlay::Details(song) => {
+                let fmt_opt = |value: Option<u32>, suffix: &str| match value {
+                    Some(v) => format!("{v}{suffix}"),
+                    None => "—".to_owned(),
+                };
+                let genre = if song.genre.trim().is_empty() {
+                    "—"
+                } else {
+                    song.genre.as_str()
+                };
                 content = content
                     .child(
                         div()
@@ -225,18 +265,18 @@ impl MusicApp {
                         duration_label(song.duration)
                     ))
                     .child(format!(
-                        "{} Hz · {} channels · {} kbps · {} bit",
-                        song.details.sample_rate.unwrap_or(0),
-                        song.details.channels.unwrap_or(0),
-                        song.details.bitrate.unwrap_or(0),
-                        song.details.bit_depth.unwrap_or(0)
+                        "{} · {} · {} · {}",
+                        fmt_opt(song.details.sample_rate, " Hz"),
+                        fmt_opt(song.details.channels.map(u32::from), " ch"),
+                        fmt_opt(song.details.bitrate, " kbps"),
+                        fmt_opt(song.details.bit_depth.map(u32::from), " bit")
                     ))
                     .child(format!(
                         "Year: {} · Track: {} · Disc: {} · Genre: {}",
-                        song.year.unwrap_or(0),
-                        song.track.unwrap_or(0),
-                        song.disc.unwrap_or(0),
-                        song.genre
+                        fmt_opt(song.year, ""),
+                        fmt_opt(song.track, ""),
+                        fmt_opt(song.disc, ""),
+                        genre
                     ))
                     .child(format!("Played {} times", song.play_count));
                 let id = song.id;
@@ -308,19 +348,33 @@ impl MusicApp {
                     );
             }
             Overlay::RemoveFolder(root) => {
-                content=content.child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Remove this music folder?"))
-                    .child(root.display().to_string()).child("Tracks unique to this folder will leave your library and playlists. Files on disk remain untouched.")
-                    .child(Button::new("confirm-remove-folder").danger().label("Remove folder")
-                        .on_click(cx.listener(move |this, _, window, cx| {this.send_library(LibraryCommand::RemoveFolder(root.clone()));this.close_overlay(window,cx);cx.notify();})));
+                content = content
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Remove this music folder?"),
+                    )
+                    .child(root.display().to_string())
+                    .child("Tracks unique to this folder will leave your library and playlists. Files on disk remain untouched.")
+                    .child(
+                        Button::new("confirm-remove-folder")
+                            .danger()
+                            .label("Remove folder")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.send_library(LibraryCommand::RemoveFolder(root.clone()));
+                                this.close_overlay(window, cx);
+                                cx.notify();
+                            })),
+                    );
             }
         }
         content = content.child(
             Button::new("close-overlay")
                 .ghost()
-                .label("Cancel")
+                .label(dismiss_label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_overlay(window, cx);
-                    window.focus(&this.focus, cx);
                     cx.notify();
                 })),
         );

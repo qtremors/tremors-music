@@ -34,6 +34,11 @@ impl MusicApp {
                             icon.text_color(cx.theme().primary)
                         }),
                     )
+                    .accessibility_label(if self.queue.shuffle {
+                        "Shuffle on"
+                    } else {
+                        "Shuffle off"
+                    })
                     .selected(self.queue.shuffle)
                     .toggled(self.queue.shuffle)
                     .tooltip("Shuffle")
@@ -49,6 +54,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::SkipBack))
+                    .accessibility_label("Previous track")
                     .disabled(disabled)
                     .tooltip("Previous / restart")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -67,6 +73,7 @@ impl MusicApp {
                         })
                         .size_6(),
                     )
+                    .accessibility_label(if self.is_playing { "Pause" } else { "Play" })
                     .disabled(
                         self.loading
                             || self.metadata_busy()
@@ -89,6 +96,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::SkipForward))
+                    .accessibility_label("Next track")
                     .disabled(disabled)
                     .tooltip("Next")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -100,16 +108,23 @@ impl MusicApp {
                 Button::new("repeat")
                     .ghost()
                     .small()
-                    .icon(Icon::new(if self.queue.repeat == RepeatMode::One {
-                        IconName::Repeat1
-                    } else {
-                        IconName::Repeat
-                    }))
+                    .icon(
+                        Icon::new(if self.queue.repeat == RepeatMode::One {
+                            IconName::Repeat1
+                        } else {
+                            IconName::Repeat
+                        })
+                        .when(self.queue.repeat != RepeatMode::Off, |icon| {
+                            icon.text_color(cx.theme().primary)
+                        }),
+                    )
+                    .accessibility_label(format!("Repeat: {:?}", self.queue.repeat))
                     .selected(self.queue.repeat != RepeatMode::Off)
                     .toggled(self.queue.repeat != RepeatMode::Off)
                     .tooltip(format!("Repeat: {:?}", self.queue.repeat))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue.repeat = this.queue.repeat.cycle();
+                        this.sync_preload();
                         this.persist_modes();
                         cx.notify();
                     })),
@@ -125,9 +140,16 @@ impl MusicApp {
             .rounded_md()
             .bg(cx.theme().muted)
             .child(
-                div()
-                    .id("player-artwork")
-                    .cursor_pointer()
+                Button::new("player-artwork")
+                    .ghost()
+                    .p_0()
+                    .size(px(40.))
+                    .accessibility_label(if self.immersive {
+                        "Exit fullscreen"
+                    } else {
+                        "Open fullscreen"
+                    })
+                    .tooltip("Fullscreen · F11")
                     .child(motion::enter(
                         div().child(cover_element(
                             current.as_ref().and_then(|s| s.cover.clone()),
@@ -206,6 +228,11 @@ impl MusicApp {
                     ),
             );
         if let Some(song) = current {
+            let fav_label = if song.favorite {
+                "Remove favorite"
+            } else {
+                "Favorite"
+            };
             now_playing = now_playing.child(
                 Button::new("player-favorite")
                     .ghost()
@@ -214,9 +241,10 @@ impl MusicApp {
                         Icon::new(IconName::Heart)
                             .when(song.favorite, |icon| icon.text_color(cx.theme().primary)),
                     )
+                    .accessibility_label(fav_label)
                     .selected(song.favorite)
                     .toggled(song.favorite)
-                    .tooltip("Favorite")
+                    .tooltip(fav_label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send_library(LibraryCommand::Favorite(song.id));
                         cx.notify();
@@ -238,6 +266,7 @@ impl MusicApp {
                     } else {
                         IconName::Volume2
                     }))
+                    .accessibility_label(if self.muted { "Unmute" } else { "Mute" })
                     .tooltip("Mute · Ctrl+M")
                     .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
             )
@@ -252,6 +281,11 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Clock))
+                    .accessibility_label(if self.timer_label.is_empty() {
+                        "Sleep timer".to_owned()
+                    } else {
+                        format!("Sleep timer · {}", self.timer_label)
+                    })
                     .selected(self.sleep_timer.is_some())
                     .tooltip(if self.timer_label.is_empty() {
                         "Sleep timer".into()
@@ -268,6 +302,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Mic))
+                    .accessibility_label("Lyrics")
                     .selected(self.page == Page::Lyrics)
                     .tooltip("Lyrics · Ctrl+L")
                     .on_click(
@@ -279,6 +314,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ListMusic))
+                    .accessibility_label("Up next queue")
                     .selected(self.page == Page::Queue)
                     .tooltip("Up next · Ctrl+Q")
                     .on_click(
@@ -290,6 +326,11 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Maximize))
+                    .accessibility_label(if self.immersive {
+                        "Exit fullscreen"
+                    } else {
+                        "Fullscreen"
+                    })
                     .tooltip("Fullscreen · F11")
                     .on_click(cx.listener(|this, _, window, cx| this.fullscreen(window, cx))),
             );

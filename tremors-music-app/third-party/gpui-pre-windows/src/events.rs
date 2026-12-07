@@ -1692,18 +1692,19 @@ fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) ->
     unsafe {
         let string_len = ImmGetCompositionStringW(ctx, comp_type, None, 0);
         if string_len >= 0 {
-            let mut buffer = vec![0u8; string_len as usize + 2];
-            ImmGetCompositionStringW(
+            let byte_len = string_len as usize;
+            let mut buffer = vec![0u16; (byte_len / 2) + 1];
+            let written = ImmGetCompositionStringW(
                 ctx,
                 comp_type,
                 Some(buffer.as_mut_ptr() as _),
-                string_len as _,
+                byte_len as u32,
             );
-            let wstring = std::slice::from_raw_parts::<u16>(
-                buffer.as_mut_ptr().cast::<u16>(),
-                string_len as usize / 2,
-            );
-            Some(wstring.to_vec())
+            if written < 0 {
+                return None;
+            }
+            buffer.truncate((written as usize).min(byte_len) / 2);
+            Some(buffer)
         } else {
             None
         }
@@ -1712,27 +1713,30 @@ fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) ->
 
 #[inline]
 fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
-    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
+    let pos = unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) };
+    pos.max(0) as usize
 }
 
 fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
-    if attrs_size == 0 {
+    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) };
+    if attrs_size <= 0 {
         return false;
     }
 
-    let mut attrs = vec![0u8; attrs_size];
+    let attrs_len = attrs_size as usize;
+    let mut attrs = vec![0u8; attrs_len];
     let result = unsafe {
         ImmGetCompositionStringW(
             ctx,
             GCS_COMPATTR,
             Some(attrs.as_mut_ptr() as *mut _),
-            attrs_size as u32,
+            attrs_len as u32,
         )
     };
     if result <= 0 {
         return false;
     }
+    attrs.truncate((result as usize).min(attrs_len));
 
     // Keep the cursor adjacent to the inserted text by only using the suggested position
     // if it's adjacent to unconverted text.

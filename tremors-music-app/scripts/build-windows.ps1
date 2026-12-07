@@ -43,8 +43,9 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $appRoot 'installer/licenses/NSIS.txt') -Destination (Join-Path $destination 'NSIS-LICENSES.txt')
     # Include the exact local sources with binaries, including uncommitted changes.
-    $sourceFiles = @(& git -C $repositoryRoot ls-files --cached --others --exclude-standard)
+    $rawSourceList = (& git -C $repositoryRoot -c core.quotePath=false ls-files --cached --others --exclude-standard -z) -join ''
     if ($LASTEXITCODE -ne 0) { throw 'Could not list corresponding source files.' }
+    $sourceFiles = @($rawSourceList -split "`0" | Where-Object { $_ -ne '' })
     $sourceDirectory = Join-Path $staging 'source'
     foreach ($relativePath in $sourceFiles) {
         $sourceFile = Join-Path $repositoryRoot $relativePath
@@ -75,9 +76,12 @@ Tremors Music $appVersion ($Configuration)
 Run tremors-music.exe, then choose Add music folder.
 No Python, Node.js, browser, backend service, or account is needed.
 
-Music files are read only. App data is stored under LOCALAPPDATA using a
-separate local data directory. TREMORS_DATA_DIR can override that location.
-The executable is portable; library data is kept in your Windows user profile.
+Browsing and scanning never modify your music files. Explicit saves in the
+metadata editor update tags and embedded artwork in place; explicit saves in
+the local lyric editor write matching sidecar lyric files. App data is stored
+under LOCALAPPDATA using a separate local data directory. TREMORS_DATA_DIR can
+override that location. The executable is portable; library data is kept in
+your Windows user profile.
 
 See DEVELOPMENT.md for the manual test checklists and dependency notices.
 This build is unsigned.

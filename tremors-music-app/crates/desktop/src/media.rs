@@ -39,6 +39,7 @@ pub fn open(window: &Window) -> (Option<MediaControls>, Receiver<MediaControlEve
         })?;
         Ok(controls)
     })()
+    .map_err(|error| log::warn!("Desktop media controls unavailable: {error:?}"))
     .ok();
     (controls, rx)
 }
@@ -59,26 +60,48 @@ pub fn revision(song: &Song) -> u64 {
     hash.finish()
 }
 
+fn cover_url(path: &std::path::Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        // souvlaki's Windows SMTC backend strips "file://" and passes the remainder verbatim to
+        // WinRT StorageFile::GetFileFromPathAsync, which rejects RFC 8089 "/C:/..." and "%20".
+        let raw = path.to_str()?;
+        let native = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+        Some(format!("file://{native}"))
+    }
+    #[cfg(not(windows))]
+    {
+        url::Url::from_file_path(path).ok().map(String::from)
+    }
+}
+
 pub fn metadata(controls: &mut MediaControls, song: Option<&Song>) {
-    let cover = song
-        .and_then(|s| s.cover.as_ref())
-        .and_then(|path| url::Url::from_file_path(path).ok());
-    let _ = controls.set_metadata(MediaMetadata {
+    let cover = song.and_then(|s| s.cover.as_deref()).and_then(cover_url);
+    if let Err(error) = controls.set_metadata(MediaMetadata {
         title: song.map(|s| s.title.as_str()),
         artist: song.map(|s| s.artist.as_str()),
         album: song.map(|s| s.album.as_str()),
-        cover_url: cover.as_ref().map(|u| u.as_str()),
-        duration: song.map(|s| Duration::from_secs_f64(s.duration.max(0.))),
-    });
+        cover_url: cover.as_deref(),
+        duration: song.and_then(|s| Duration::try_from_secs_f64(s.duration.max(0.)).ok()),
+    }) {
+        log::warn!("Could not update desktop media metadata: {error:?}");
+    }
 }
 
 pub fn playback(controls: &mut MediaControls, has_track: bool, playing: bool, position: f64) {
-    let progress = Some(MediaPosition(Duration::from_secs_f64(position.max(0.))));
-    let _ = controls.set_playback(if !has_track {
+    let progress = Duration::try_from_secs_f64(position.max(0.))
+        .ok()
+        .map(MediaPosition);
+    if let Err(error) = controls.set_playback(if !has_track {
         MediaPlayback::Stopped
     } else if playing {
         MediaPlayback::Playing { progress }
     } else {
         MediaPlayback::Paused { progress }
-    });
+    }) {
+        log::warn!("Could not update desktop media playback state: {error:?}");
+    }
 }

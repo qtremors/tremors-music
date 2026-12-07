@@ -149,7 +149,6 @@ fn metadata_and_playlist_operations_update_the_library_without_losing_curation()
             _ => {}
         }
     };
-    snapshot(&handle);
     doc.fields
         .iter_mut()
         .find(|f| f.label == "Title")
@@ -188,7 +187,13 @@ fn metadata_and_playlist_operations_update_the_library_without_losing_curation()
             true,
         ))
         .unwrap();
-    snapshot(&handle);
+    loop {
+        match handle.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            LibraryEvent::OperationFinished { .. } => break,
+            LibraryEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
     assert_eq!(
         tremors_core::playlist_file::read(&output).unwrap().paths,
         vec![music.clone(), music]
@@ -247,7 +252,6 @@ fn lyric_and_curation_commands_round_trip_through_the_worker() {
             break document;
         }
     };
-    snapshot(&handle);
     document.text = "[00:00.10]<00:00.10>Worker <00:00.20>lyrics".into();
     handle
         .commands
@@ -276,7 +280,13 @@ fn lyric_and_curation_commands_round_trip_through_the_worker() {
         .commands
         .send(LibraryCommand::Backup(file.clone()))
         .unwrap();
-    snapshot(&handle);
+    loop {
+        match handle.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            LibraryEvent::OperationFinished { .. } => break,
+            LibraryEvent::Error(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
     assert!(file.is_file());
     handle
         .commands
@@ -289,7 +299,6 @@ fn lyric_and_curation_commands_round_trip_through_the_worker() {
             break backup;
         }
     };
-    snapshot(&handle);
     handle
         .commands
         .send(LibraryCommand::RestoreBackup(Box::new(
@@ -304,4 +313,42 @@ fn lyric_and_curation_commands_round_trip_through_the_worker() {
     assert_eq!(result.playlists.len(), 2);
     assert!(result.playlists.iter().all(|p| p.entries.len() == 2));
     assert!(result.songs[0].favorite);
+}
+
+#[test]
+fn ordered_shutdown_flushes_session_and_preferences_after_queued_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::at(temp.path().join("data")).unwrap();
+    let handle = service::spawn(paths.clone());
+    snapshot(&handle);
+    let final_prefs = tremors_core::settings::Preferences {
+        volume: 0.42,
+        ..Default::default()
+    };
+    let final_session = tremors_core::queue::QueueState {
+        song_ids: vec![7],
+        order: vec![0],
+        cursor: Some(0),
+        position: 12.5,
+    };
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    handle
+        .commands
+        .send(LibraryCommand::Shutdown {
+            session: final_session.clone(),
+            preferences: final_prefs.clone(),
+            ack: ack_tx,
+        })
+        .unwrap();
+    ack_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let reopened = tremors_core::library::Library::open(&paths.database)
+        .unwrap()
+        .full_snapshot()
+        .unwrap();
+    assert!((reopened.preferences.volume - 0.42).abs() < 0.001);
+    assert_eq!(reopened.session.position, 12.5);
+    assert_eq!(reopened.session.song_ids, vec![7]);
 }

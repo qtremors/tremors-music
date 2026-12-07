@@ -51,7 +51,7 @@
             <a href="https://github.com/qtremors/tremors-music/releases"><span class="stat-value" id="gh-total-downloads">--</span><span>Total downloads</span></a>
             <a href="https://github.com/qtremors/tremors-music/releases/latest" id="latest-downloads-link"><span class="stat-value" id="gh-latest-downloads">--</span><span>Latest downloads</span></a>
           </div>
-          <p class="stats-status" id="stats-status" role="status">Loading public GitHub statistics…</p>
+          <p class="stats-status" id="stats-status" role="status"></p>
           <noscript><p class="small">Visit GitHub for release information and download counts.</p></noscript>
         </div>
         <div class="collection-art" aria-hidden="true">
@@ -87,32 +87,32 @@
           <article class="feature-card">
             <div class="feature-art library-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
             <h3>Your collection, organized.</h3>
-            <p>Browse songs, albums, artists, and genres. Search and sort your library, save favorites, and revisit your most played tracks.</p>
+            <p>Browse songs, albums, artists, genres, and folders. Edit tags and embedded artwork, search and sort your library, and back up your curation.</p>
           </article>
           <article class="feature-card">
             <div class="feature-art queue-art" aria-hidden="true"><span></span><span></span><span></span></div>
             <h3>A playlist for every mood.</h3>
-            <p>Create playlists, keep duplicate tracks, and reorder entries. Play a song next, shuffle the queue, or put a favorite on repeat.</p>
+            <p>Create playlists, import and export M3U/M3U8 files, keep duplicate tracks, and reorder entries. Play next, shuffle, or repeat.</p>
           </article>
           <article class="feature-card">
             <div class="feature-art lyrics-art" aria-hidden="true"><span>Every word.</span><strong>Right on time.</strong><span>In your own space.</span></div>
             <h3>Follow every line.</h3>
-            <p>Read local lyrics, follow synchronized lines, and select a line to seek. Matching .lrc files and embedded lyrics are supported.</p>
+            <p>Read and edit local lyrics, follow line- and word-timed lyrics, adjust per-track sync offsets, and select any line to seek. Supports .lrc, enhanced LRC, .ttml, .txt, and embedded lyrics.</p>
           </article>
           <article class="feature-card feature-text">
             <span class="feature-label">FOLDERS</span>
             <h3>Keep your library in tune.</h3>
-            <p>Add folders and scan incrementally. Optional folder watching picks up changes, and relocation preserves matching track records.</p>
+            <p>Add folders and scan incrementally with optional duration and folder exclusions. Automatic watching picks up changes, and relocation preserves track history.</p>
           </article>
           <article class="feature-card feature-text">
             <span class="feature-label">PLAYBACK</span>
             <h3>Pick up where you left off.</h3>
-            <p>Your queue and position are saved. Reopening restores playback paused. Optional ReplayGain balances track levels with peak limiting.</p>
+            <p>Gapless playback, a 10-band equalizer with preamp, balance, speed, ReplayGain peak limiting, and a fade-out sleep timer. Your queue and position are saved.</p>
           </article>
           <article class="feature-card feature-text">
             <span class="feature-label">PERSONALIZATION</span>
             <h3>Make it your listening space.</h3>
-            <p>Choose light or dark, an accent color, and artwork visibility. Use fullscreen playback, keyboard shortcuts, and desktop media controls.</p>
+            <p>Choose light, dark, or pure OLED black, an accent color, and custom collection artwork. Use fullscreen playback, keyboard shortcuts, and desktop media controls.</p>
           </article>
         </div>
       </section>
@@ -167,9 +167,9 @@
 
       <div class="wrap"><section id="faq"><div class="section-heading"><span class="eyebrow">A few things to know</span><h2>Frequently asked questions.</h2></div>
         <div class="faq-grid">
-    <details><summary>Does Tremors Music need an internet connection?</summary><p>No. Playback, scanning, lyrics, and library management operate locally. There are no accounts, streaming services, or online metadata lookups. This website separately reads public release information from GitHub.</p></details>
+    <details><summary>Does Tremors Music need an internet connection?</summary><p>No. Playback, scanning, lyrics, metadata editing, and library management operate locally. There are no accounts, streaming services, or online metadata lookups. This website separately reads public release information from GitHub.</p></details>
     <details><summary>Which audio formats can I play?</summary><p>MP3, FLAC, PCM WAV, Ogg Vorbis, AAC/ADTS, and M4A containing AAC or ALAC. Support depends on the codec inside the file. WMA and Opus are unsupported.</p></details>
-    <details><summary>Where do lyrics come from?</summary><p>Embedded plain lyrics, timed LRC, and millisecond ID3 SYLT are supported. A matching local UTF-8 .lrc file takes precedence. The app does not download lyrics.</p></details>
+    <details><summary>Where do lyrics come from?</summary><p>Embedded plain lyrics, timed LRC, enhanced word-timed LRC, and millisecond ID3 SYLT are supported, along with local UTF-8 .ttml, .lrc, and .txt sidecar files (which take precedence over embedded lyrics and can be edited in the app). The app does not download lyrics.</p></details>
     <details><summary>Does removing a music folder delete my files?</summary><p>No. Folder removal and library resets affect app records. Your music and lyric files stay untouched.</p></details>
     <details><summary>Which desktop platforms are supported?</summary><p>Windows x64 requires Windows 10 version 1903 or newer, or Windows 11. Linux uses native builds and requires compatible Vulkan graphics, audio, and font libraries. See the <a href="https://github.com/qtremors/tremors-music/blob/HEAD/DEVELOPMENT.md">developer guide</a> for setup.</p></details>
     <details><summary>Is Tremors Music free and open source?</summary><p>Yes. It uses GNU GPL v3 only. You can use, study, improve, and share it under the license. See the <a href="https://github.com/qtremors/tremors-music/blob/HEAD/LICENSE.md">license</a> and <a href="https://github.com/qtremors/tremors-music/issues">issue tracker</a>.</p></details>

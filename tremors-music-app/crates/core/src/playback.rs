@@ -122,36 +122,64 @@ pub fn track_gain(details: &crate::model::TrackDetails, enabled: bool) -> f32 {
     replay_gain(details, enabled, false)
 }
 
+fn parse_gain_db(value: &str) -> Option<f32> {
+    let token = value.split_whitespace().next()?;
+    let bytes = token.as_bytes();
+    let trimmed = if bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"db") {
+        &token[..bytes.len() - 2]
+    } else {
+        token
+    };
+    trimmed.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_peak(value: &str) -> Option<f32> {
+    value
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.)
+}
+
 pub fn replay_gain(details: &crate::model::TrackDetails, enabled: bool, album: bool) -> f32 {
     if !enabled {
         return 1.;
     }
-    let Some(db) = details
-        .tags
-        .get(if album {
-            "ReplayGain album"
-        } else {
-            "ReplayGain track"
+    let album_db = album
+        .then(|| {
+            details
+                .tags
+                .get("ReplayGain album")
+                .and_then(|s| parse_gain_db(s))
         })
-        .or_else(|| details.tags.get("ReplayGain track"))
-        .and_then(|s| s.split_whitespace().next())
-        .and_then(|s| s.parse::<f32>().ok())
-        .filter(|v| v.is_finite())
-    else {
-        return 1.;
+        .flatten();
+    let (db, used_album) = match album_db {
+        Some(db) => (db, true),
+        None => match details
+            .tags
+            .get("ReplayGain track")
+            .and_then(|s| parse_gain_db(s))
+        {
+            Some(db) => (db, false),
+            None => return 1.,
+        },
     };
     let mut gain = 10_f32.powf(db.clamp(-60., 12.) / 20.).min(4.);
-    if let Some(peak) = details
-        .tags
-        .get(if album && details.tags.contains_key("ReplayGain album") {
-            "ReplayGain album peak"
-        } else {
-            "ReplayGain peak"
+    let peak = used_album
+        .then(|| {
+            details
+                .tags
+                .get("ReplayGain album peak")
+                .and_then(|s| parse_peak(s))
         })
-        .or_else(|| details.tags.get("ReplayGain peak"))
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite() && *v > 0.)
-    {
+        .flatten()
+        .or_else(|| {
+            details
+                .tags
+                .get("ReplayGain peak")
+                .and_then(|s| parse_peak(s))
+        });
+    if let Some(peak) = peak {
         gain = gain.min(1. / peak);
     }
     gain

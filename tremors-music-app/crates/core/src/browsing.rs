@@ -13,36 +13,60 @@ use std::{
 };
 
 pub fn sort_songs(songs: &mut [Song], sort: SongSort, descending: bool) {
-    songs.sort_by(|a, b| {
+    let mut keyed: Vec<(usize, String, String)> = songs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let primary = match sort {
+                SongSort::Title => s.title.to_lowercase(),
+                SongSort::Artist => s.artist.to_lowercase(),
+                SongSort::Album => s.album.to_lowercase(),
+                _ => String::new(),
+            };
+            let title = if matches!(sort, SongSort::Title) {
+                primary.clone()
+            } else {
+                s.title.to_lowercase()
+            };
+            (i, primary, title)
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        let sa = &songs[a.0];
+        let sb = &songs[b.0];
         let order = match sort {
-            SongSort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-            SongSort::Artist => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
-            SongSort::Album => a
-                .album
-                .to_lowercase()
-                .cmp(&b.album.to_lowercase())
-                .then(a.disc.cmp(&b.disc))
-                .then(a.track.cmp(&b.track)),
-            SongSort::Duration => a.duration.total_cmp(&b.duration),
-            SongSort::Year => a.year.cmp(&b.year),
-            SongSort::Added => a.added_at.cmp(&b.added_at),
-            SongSort::Size => a.details.file_size.cmp(&b.details.file_size),
+            SongSort::Title | SongSort::Artist => a.1.cmp(&b.1),
+            SongSort::Album => {
+                a.1.cmp(&b.1)
+                    .then(sa.disc.cmp(&sb.disc))
+                    .then(sa.track.cmp(&sb.track))
+            }
+            SongSort::Duration => sa.duration.total_cmp(&sb.duration),
+            SongSort::Year => sa.year.cmp(&sb.year),
+            SongSort::Added => sa.added_at.cmp(&sb.added_at),
+            SongSort::Size => sa.details.file_size.cmp(&sb.details.file_size),
         }
-        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        .then(a.id.cmp(&b.id));
+        .then_with(|| a.2.cmp(&b.2))
+        .then(sa.id.cmp(&sb.id));
         if descending { order.reverse() } else { order }
     });
+    let reordered: Vec<Song> = keyed
+        .into_iter()
+        .map(|(i, _, _)| songs[i].clone())
+        .collect();
+    songs.clone_from_slice(&reordered);
 }
 
 pub fn search_rank(song: &Song, query: &str) -> u8 {
     let query = query.trim().to_lowercase();
-    if song.title.to_lowercase() == query {
+    let title = song.title.to_lowercase();
+    if title == query {
         0
-    } else if song.title.to_lowercase().starts_with(&query) {
+    } else if title.starts_with(&query) {
         1
     } else if song.artist.to_lowercase() == query || song.album.to_lowercase() == query {
         2
-    } else if song.title.to_lowercase().contains(&query) {
+    } else if title.contains(&query) {
         3
     } else {
         4
@@ -104,64 +128,85 @@ pub fn build_rows(
     use BrowseRow as Row;
     let mut rows = Vec::new();
     let songs = &snapshot.songs;
-    let by_id: HashMap<_, _> = songs.iter().map(|s| (s.id, s)).collect();
+    let q = query.trim().to_lowercase();
+    let by_id = || -> HashMap<i64, &Song> { songs.iter().map(|s| (s.id, s)).collect() };
     match page {
         Page::FolderBrowser => {
             // Roots are library navigation only: browsing never walks arbitrary disk paths.
             for root in &snapshot.roots {
-                let count = songs.iter().filter(|s| s.path.starts_with(root)).count();
+                let title = root
+                    .file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+                    .into_owned();
+                if !q.is_empty()
+                    && !title.to_lowercase().contains(&q)
+                    && !root.to_string_lossy().to_lowercase().contains(&q)
+                {
+                    continue;
+                }
+                let mut count = 0usize;
+                let mut cover = None;
+                for s in songs.iter().filter(|s| s.path.starts_with(root)) {
+                    count += 1;
+                    if cover.is_none() {
+                        cover = s.cover.clone();
+                    }
+                }
                 rows.push(Row::Group {
-                    title: root
-                        .file_name()
-                        .unwrap_or(root.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
+                    title,
                     subtitle: format!("{} · {}", count_label(count, "song"), root.display()),
-                    cover: songs
-                        .iter()
-                        .find(|s| s.path.starts_with(root))
-                        .and_then(|s| s.cover.clone()),
+                    cover,
                     page: Page::Folder(root.clone()),
                 });
             }
         }
         Page::Folder(folder) => {
-            let mut children = BTreeMap::<PathBuf, usize>::new();
+            let mut children = BTreeMap::<PathBuf, (usize, Option<PathBuf>)>::new();
+            let mut direct_songs = Vec::new();
             for song in songs {
                 if let Ok(relative) = song.path.strip_prefix(folder) {
                     let parts: Vec<_> = relative.components().collect();
                     if parts.len() > 1 {
-                        *children.entry(folder.join(parts[0])).or_default() += 1;
+                        let entry = children.entry(folder.join(parts[0])).or_insert((0, None));
+                        entry.0 += 1;
+                        if entry.1.is_none() {
+                            entry.1 = song.cover.clone();
+                        }
                     } else if song.matches(query) {
-                        rows.push(Row::Song {
-                            song: Arc::new(song.clone()),
-                            entry: None,
-                            queue_index: None,
-                        });
+                        direct_songs.push(song.clone());
                     }
                 }
             }
+            sort_songs(&mut direct_songs, preferences.sort, preferences.descending);
             let mut folders: Vec<_> = children
                 .into_iter()
                 .filter(|(path, _)| {
-                    path.file_name().is_some_and(|name| {
-                        name.to_string_lossy()
-                            .to_lowercase()
-                            .contains(&query.to_lowercase())
-                    })
+                    q.is_empty()
+                        || path
+                            .file_name()
+                            .is_some_and(|name| name.to_string_lossy().to_lowercase().contains(&q))
                 })
-                .map(|(path, count)| Row::Group {
+                .map(|(path, (count, cover))| Row::Group {
                     title: path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
                     subtitle: count_label(count, "song"),
-                    cover: None,
+                    cover,
                     page: Page::Folder(path),
                 })
                 .collect();
-            folders.extend(rows);
+            folders.sort_by_cached_key(|row| match row {
+                Row::Group { title, .. } => title.to_lowercase(),
+                Row::Song { .. } => String::new(),
+            });
+            folders.extend(direct_songs.into_iter().map(|song| Row::Song {
+                song: Arc::new(song),
+                entry: None,
+                queue_index: None,
+            }));
             return folders;
         }
         Page::Albums => return album_rows(songs.iter(), query),
@@ -171,7 +216,7 @@ pub fn build_rows(
                 groups.entry(s.artist.clone()).or_default().push(s);
             }
             for (artist, songs) in groups {
-                if !artist.to_lowercase().contains(&query.to_lowercase()) {
+                if !q.is_empty() && !artist.to_lowercase().contains(&q) {
                     continue;
                 }
                 rows.push(Row::Group {
@@ -199,7 +244,7 @@ pub fn build_rows(
                     .push(s);
             }
             for (genre, songs) in groups {
-                if !genre.to_lowercase().contains(&query.to_lowercase()) {
+                if !q.is_empty() && !genre.to_lowercase().contains(&q) {
                     continue;
                 }
                 rows.push(Row::Group {
@@ -211,8 +256,9 @@ pub fn build_rows(
             }
         }
         Page::Playlists => {
+            let by_id = by_id();
             for pl in &snapshot.playlists {
-                if !pl.name.to_lowercase().contains(&query.to_lowercase()) {
+                if !q.is_empty() && !pl.name.to_lowercase().contains(&q) {
                     continue;
                 }
                 rows.push(Row::Group {
@@ -239,23 +285,33 @@ pub fn build_rows(
             }
         }
         Page::Search => {
-            if query.trim().is_empty() {
+            if q.is_empty() {
                 return rows;
             }
-            let q = query.to_lowercase();
-            let mut albums = BTreeMap::new();
-            let mut artists = BTreeMap::new();
+            let mut albums: BTreeMap<(String, String), Option<PathBuf>> = BTreeMap::new();
+            let mut artists: BTreeMap<String, Option<PathBuf>> = BTreeMap::new();
             for s in songs {
                 if format!("{} {}", s.album, s.album_artist)
                     .to_lowercase()
                     .contains(&q)
                 {
-                    albums
+                    let cover = albums
                         .entry((s.album.clone(), s.album_artist.clone()))
-                        .or_insert(s.cover.clone());
+                        .or_insert(None);
+                    if cover.is_none() {
+                        *cover = s.cover.clone();
+                    }
                 }
                 if s.artist.to_lowercase().contains(&q) {
-                    artists.entry(s.artist.clone()).or_insert(s.cover.clone());
+                    let cover = artists.entry(s.artist.clone()).or_insert_with(|| {
+                        snapshot
+                            .artwork
+                            .get(&format!("artist:{}", s.artist))
+                            .cloned()
+                    });
+                    if cover.is_none() {
+                        *cover = s.cover.clone();
+                    }
                 }
             }
             for (artist, cover) in artists {
@@ -283,6 +339,7 @@ pub fn build_rows(
             }));
         }
         Page::Playlist(id) => {
+            let by_id = by_id();
             if let Some(pl) = snapshot.playlists.iter().find(|pl| pl.id == *id) {
                 for entry in &pl.entries {
                     if let Some(song) = by_id.get(&entry.song_id).filter(|s| s.matches(query)) {

@@ -68,7 +68,7 @@ impl MusicApp {
                             .label("Relocate")
                             .disabled(self.scanning)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.folder_path.update(cx, |input, cx| {
+                                this.relocate_path.update(cx, |input, cx| {
                                     input.set_value(edit_root.display().to_string(), window, cx)
                                 });
                                 this.open_overlay(

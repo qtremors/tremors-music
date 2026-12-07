@@ -32,6 +32,10 @@ impl MusicApp {
             InputState::new(window, cx)
                 .placeholder("Folder path, e.g. C:\\Music or /home/you/Music")
         });
+        let relocate_path = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("New folder path, e.g. C:\\Music or /home/you/Music")
+        });
         let playlist_name = cx.new(|cx| InputState::new(window, cx).placeholder("Playlist name"));
         let seek = cx.new(|_| SliderState::new().min(0.).max(100.).step(0.1));
         let volume = cx.new(|_| {
@@ -67,11 +71,15 @@ impl MusicApp {
                     }
                     if !query.trim().is_empty() && this.page != Page::Search {
                         this.remember_scroll();
+                        if this.history.len() >= 100 {
+                            this.history.remove(0);
+                        }
                         this.history.push(this.page.clone());
                         this.page = Page::Search;
                         this.restore_scroll();
                         this.page_revision += 1;
                     }
+                    this.selection_mode = false;
                     this.selected_songs.clear();
                     this.query = query;
                     this.table_scroll = UniformListScrollHandle::new();
@@ -86,6 +94,13 @@ impl MusicApp {
                     cx.notify();
                 }
             }),
+            cx.subscribe_in(&relocate_path, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_relocate_folder(window, cx);
+                } else if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&seek, window, |this, _, event, _, cx| {
                 match event {
                     SliderEvent::Change(SliderValue::Single(v)) => {
@@ -94,16 +109,7 @@ impl MusicApp {
                     }
                     SliderEvent::Release(SliderValue::Single(v)) => {
                         let position = this.duration * (*v as f64 / 100.);
-                        if this.ended {
-                            this.load_current();
-                        }
-                        if this.loaded || this.loading {
-                            this.position = position;
-                            this.send_audio(AudioCommand::Seek(Duration::from_secs_f64(
-                                position.max(0.),
-                            )));
-                        }
-                        this.persist_queue();
+                        this.seek_to(position);
                         this.seeking = false;
                     }
                     _ => {}
@@ -168,6 +174,7 @@ impl MusicApp {
             folder_tx,
             picking_folder: false,
             snapshot: Arc::new(Snapshot::default()),
+            snapshot_revision: 0,
             initialized: false,
             preferences: Preferences::default(),
             loaded: false,
@@ -189,6 +196,7 @@ impl MusicApp {
             search,
             playlist_name,
             folder_path,
+            relocate_path,
             seek,
             volume,
             focus,
@@ -208,9 +216,10 @@ impl MusicApp {
             scanning: false,
             status: "Loading your library…".into(),
             warnings: Vec::new(),
+            metadata_error: None,
+            lyric_error: None,
             overlay: None,
             history: Vec::new(),
-            replacing_folder: None,
             saved_at: Instant::now(),
             muted: false,
             immersive: false,
@@ -255,6 +264,13 @@ impl MusicApp {
                     if let Some(preferences) = preferences {
                         self.preferences = preferences;
                         self.initialize_sound(window, cx);
+                        self.minimum_duration.update(cx, |input, cx| {
+                            input.set_value(
+                                self.preferences.minimum_duration.to_string(),
+                                window,
+                                cx,
+                            )
+                        });
                         self.queue.set_shuffle(self.preferences.shuffle);
                         self.queue.repeat = self.preferences.repeat;
                         self.apply_theme(window, cx);
@@ -281,6 +297,10 @@ impl MusicApp {
                         self.apply_theme(window, cx);
                         let volume = snapshot.preferences.volume.clamp(0., 1.);
                         self.send_audio(AudioCommand::Volume(volume));
+                        #[cfg(target_os = "linux")]
+                        if let Some(media) = &mut self.media {
+                            let _ = media.set_volume(volume as f64);
+                        }
                         self.volume
                             .update(cx, |slider, cx| slider.set_value(volume * 100., window, cx));
                         self.status = if snapshot.roots.is_empty() {
@@ -297,10 +317,14 @@ impl MusicApp {
                     self.cache_lyrics();
                     self.home_sections = home_sections(&snapshot);
                     self.snapshot = snapshot;
+                    self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
                     if let Page::Playlist(id) = self.page
                         && !self.snapshot.playlists.iter().any(|pl| pl.id == id)
                     {
                         self.page = Page::Library;
+                        self.selection_mode = false;
+                        self.selected_songs.clear();
+                        self.page_revision += 1;
                     }
                     self.rebuild();
                 }
@@ -320,7 +344,12 @@ impl MusicApp {
                     self.status = message;
                     self.warnings = warnings;
                 }
-                LibraryEvent::LyricsLoaded(document) => self.receive_lyrics(document, window, cx),
+                LibraryEvent::LyricsLoaded(document) => {
+                    self.receive_lyrics(document, false, window, cx)
+                }
+                LibraryEvent::LyricsSaved(document) => {
+                    self.receive_lyrics(document, true, window, cx)
+                }
                 LibraryEvent::LyricsError(id, message) => {
                     self.status = message.clone();
                     if let Some(editor) = &mut self.lyric_editor
@@ -328,22 +357,28 @@ impl MusicApp {
                     {
                         editor.saving = false;
                         editor.message = message;
+                    } else if self.page == Page::LyricsEditor(id) {
+                        self.lyric_error = Some(message);
                     }
                 }
                 LibraryEvent::MetadataLoaded(document) => {
                     self.receive_metadata(*document, false, window, cx)
                 }
                 LibraryEvent::MetadataSaved(document) => {
+                    self.audio_edit_pending = false;
                     self.receive_metadata(*document, true, window, cx);
                     self.media_revision = None;
                 }
                 LibraryEvent::MetadataError(id, message) => {
+                    self.audio_edit_pending = false;
                     self.status = message.clone();
-                    if self.page == Page::Metadata(id)
-                        && let Some(editor) = &mut self.metadata
-                    {
-                        editor.saving = false;
-                        editor.message = message;
+                    if self.page == Page::Metadata(id) {
+                        if let Some(editor) = &mut self.metadata {
+                            editor.saving = false;
+                            editor.message = message;
+                        } else {
+                            self.metadata_error = Some(message);
+                        }
                     }
                 }
                 LibraryEvent::PictureLoaded(id, picture) => {
@@ -382,9 +417,22 @@ impl MusicApp {
                     track,
                     duration,
                 } if generation == self.generation => {
-                    if self.prepared_next.as_ref().is_some_and(|next| {
+                    if self
+                        .sleep_timer
+                        .as_ref()
+                        .is_some_and(|t| t.stop_at_track_end(Instant::now()))
+                    {
+                        self.stop();
+                        self.expire_timer();
+                        self.rebuild();
+                        changed = true;
+                    } else if self.prepared_next.as_ref().is_some_and(|next| {
                         next.token == track.token && next.song_id == track.song_id
-                    }) && self.queue.next(true).is_some()
+                    }) && self
+                        .queue
+                        .peek_next(true)
+                        .is_some_and(|next| next.id == track.song_id)
+                        && self.queue.next(true).is_some()
                     {
                         self.prepared_next = None;
                         self.position = 0.;
@@ -400,7 +448,17 @@ impl MusicApp {
                         self.rebuild();
                         changed = true;
                     } else {
-                        self.load_current_at(self.position);
+                        // The previous track finished in the audio thread, but the queue or repeat
+                        // mode changed before the boundary was polled; load the newly desired next
+                        // track from 0:00 instead of reloading the finished track near EOF.
+                        self.prepared_next = None;
+                        if self.queue.next(true).is_some() {
+                            self.load_current();
+                        } else {
+                            self.stop();
+                        }
+                        self.rebuild();
+                        changed = true;
                     }
                 }
                 AudioEvent::Loaded {
@@ -471,15 +529,9 @@ impl MusicApp {
             self.picking_folder = false;
             changed = true;
             if let Some(folder) = folder {
-                if let Some(old) = self.replacing_folder.take() {
-                    self.send_library(LibraryCommand::RelocateAndScan(old, folder));
-                } else {
-                    self.send_library(LibraryCommand::AddFolderAndScan(folder));
-                }
+                self.send_library(LibraryCommand::AddFolderAndScan(folder));
                 self.library.cancel.store(false, Ordering::Relaxed);
                 self.scanning = true;
-            } else {
-                self.replacing_folder = None;
             }
         }
         while let Ok(event) = self.media_rx.try_recv() {
@@ -516,7 +568,19 @@ impl MusicApp {
                     window.activate_window();
                     cx.activate(true);
                 }
-                Event::Quit => cx.quit(),
+                Event::Quit => {
+                    if self.metadata_busy() {
+                        self.status = "Finish saving your edits before closing.".into();
+                        window.activate_window();
+                        cx.activate(true);
+                    } else if self.draft_dirty() {
+                        self.open_overlay(Overlay::CloseUnsaved, window, cx);
+                        window.activate_window();
+                        cx.activate(true);
+                    } else {
+                        window.remove_window();
+                    }
+                }
                 _ => {}
             }
             self.rebuild();
@@ -558,16 +622,23 @@ impl MusicApp {
                 changed = true;
             }
         }
-        if changed {
-            if !self.seeking {
-                let percent = if self.duration > 0. {
-                    ((self.position / self.duration) * 100.).clamp(0., 100.) as f32
-                } else {
-                    0.
-                };
+        if !self.seeking {
+            let percent = if self.duration > 0. {
+                ((self.position / self.duration) * 100.).clamp(0., 100.) as f32
+            } else {
+                0.
+            };
+            let current_percent = match self.seek.read(cx).value() {
+                SliderValue::Single(v) => v,
+                SliderValue::Range(v, _) => v,
+            };
+            if changed || (current_percent - percent).abs() > 0.05 {
                 self.seek
                     .update(cx, |slider, cx| slider.set_value(percent, window, cx));
+                changed = true;
             }
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -579,14 +650,33 @@ impl Drop for MusicApp {
             return;
         }
         self.library.cancel.store(true, Ordering::Relaxed);
-        // Save synchronously at shutdown: a queued write could be interrupted when the process exits.
-        let result = (|| -> anyhow::Result<()> {
-            let mut library = tremors_core::library::Library::open(&self.paths.database)?;
-            library.save_session(&self.queue.state(self.position))?;
-            library.save_preferences(&self.preferences)
-        })();
+        let session = self.queue.state(self.position);
+        let preferences = self.preferences.clone();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        let sent = self
+            .library
+            .commands
+            .send(LibraryCommand::Shutdown {
+                session: session.clone(),
+                preferences: preferences.clone(),
+                ack: ack_tx,
+            })
+            .is_ok();
+        if sent {
+            match ack_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => {
+                    log::error!("Could not save playback state at shutdown: {error}");
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+        // Fallback if the worker already stopped or timed out.
+        let result = tremors_core::library::Library::open(&self.paths.database)
+            .and_then(|mut library| library.save_shutdown_state(&session, &preferences));
         if let Err(error) = result {
-            eprintln!("Could not save playback state at shutdown: {error:#}");
+            log::error!("Could not save playback state at shutdown: {error:#}");
         }
     }
 }

@@ -891,7 +891,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        write_to_clipboard(item);
+        crate::clipboard::write_to_clipboard_with_owner(Some(self.handle), item);
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {

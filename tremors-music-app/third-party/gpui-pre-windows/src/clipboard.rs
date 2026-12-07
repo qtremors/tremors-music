@@ -1,10 +1,10 @@
-use std::sync::LazyLock;
+use std::{sync::LazyLock, time::Duration};
 
 use anyhow::Result;
 use collections::FxHashMap;
 use itertools::Itertools;
 use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL},
+    Foundation::{HANDLE, HGLOBAL, HWND},
     System::{
         DataExchange::{
             CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
@@ -14,7 +14,10 @@ use windows::Win32::{
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
     },
-    UI::Shell::{DragQueryFileW, HDROP},
+    UI::{
+        Input::KeyboardAndMouse::GetActiveWindow,
+        Shell::{DragQueryFileW, HDROP},
+    },
 };
 use windows::core::{Owned, PCWSTR};
 
@@ -68,7 +71,13 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    let Some(_clip) = ClipboardGuard::open() else {
+    let active = unsafe { GetActiveWindow() };
+    let owner = (!active.is_invalid()).then_some(active);
+    write_to_clipboard_with_owner(owner, item);
+}
+
+pub(crate) fn write_to_clipboard_with_owner(owner: Option<HWND>, item: ClipboardItem) {
+    let Some(_clip) = ClipboardGuard::open(owner) else {
         return;
     };
 
@@ -90,7 +99,7 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    let _clip = ClipboardGuard::open()?;
+    let _clip = ClipboardGuard::open(None)?;
 
     let mut entries = Vec::new();
     let mut have_text = false;
@@ -148,8 +157,12 @@ where
 }
 
 fn set_clipboard_bytes<T>(data: &[T], format: u32) -> Result<()> {
+    let byte_len = std::mem::size_of_val(data);
+    if byte_len == 0 {
+        return Ok(());
+    }
     unsafe {
-        let global = Owned::new(GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(data))?);
+        let global = Owned::new(GlobalAlloc(GMEM_MOVEABLE, byte_len)?);
         let ptr = GlobalLock(*global);
         anyhow::ensure!(!ptr.is_null(), "GlobalLock returned null");
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as _, data.len());
@@ -259,8 +272,12 @@ fn read_image(format: u32) -> Option<ClipboardEntry> {
 }
 
 fn read_files() -> Option<ClipboardEntry> {
-    let locked = get_clipboard_data(CF_HDROP.0 as u32)?;
-    let hdrop = HDROP(locked.ptr as *mut _);
+    // CF_HDROP clipboard data is an HDROP (HGLOBAL) handle, not a locked pointer.
+    let handle = unsafe { GetClipboardData(CF_HDROP.0 as u32).ok() }?;
+    if handle.is_invalid() {
+        return None;
+    }
+    let hdrop = HDROP(handle.0);
     let mut filenames = Vec::new();
     with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
@@ -275,24 +292,34 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     }
 
     let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?);
+    if header_size < 40 {
+        return None;
+    }
     let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
     let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
 
-    let color_table_size = if bit_count <= 8 {
+    let color_table_size: u32 = if bit_count <= 8 {
         let colors_used = u32::from_le_bytes(dib[32..36].try_into().ok()?);
-        (if colors_used == 0 {
-            1u32 << bit_count
+        let entries = if colors_used == 0 {
+            1u32.checked_shl(bit_count as u32)?
         } else {
             colors_used
-        }) * 4
+        };
+        entries.checked_mul(4)?
     } else if compression == 3 {
         12 // BI_BITFIELDS
     } else {
         0
     };
 
-    let pixel_offset = 14 + header_size + color_table_size;
-    let file_size = 14 + dib.len() as u32;
+    let dib_len = u32::try_from(dib.len()).ok()?;
+    let file_size = 14u32.checked_add(dib_len)?;
+    let pixel_offset = 14u32
+        .checked_add(header_size)?
+        .checked_add(color_table_size)?;
+    if pixel_offset > file_size {
+        return None;
+    }
 
     let mut bmp = Vec::with_capacity(file_size as usize);
     bmp.extend_from_slice(b"BM");
@@ -309,8 +336,13 @@ fn log_unsupported_clipboard_formats() {
     for _ in 0..count {
         format = unsafe { EnumClipboardFormats(format) };
         let mut buffer = [0u16; 64];
-        unsafe { GetClipboardFormatNameW(format, &mut buffer) };
-        let format_name = String::from_utf16_lossy(&buffer);
+        let len = unsafe { GetClipboardFormatNameW(format, &mut buffer) };
+        let format_name = if len > 0 {
+            let len = (len as usize).min(buffer.len());
+            String::from_utf16_lossy(&buffer[..len])
+        } else {
+            "<predefined>".to_owned()
+        };
         log::warn!(
             "Try to paste with unsupported clipboard format: {}, {}.",
             format,
@@ -337,14 +369,23 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
 struct ClipboardGuard;
 
 impl ClipboardGuard {
-    fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => Some(Self),
-            Err(e) => {
-                log::error!("Failed to open clipboard: {e}");
-                None
+    fn open(owner: Option<HWND>) -> Option<Self> {
+        let mut last_error = None;
+        for attempt in 0..5u64 {
+            match unsafe { OpenClipboard(owner) } {
+                Ok(()) => return Some(Self),
+                Err(e) => {
+                    last_error = Some(e);
+                    if attempt + 1 < 5 {
+                        std::thread::sleep(Duration::from_millis((attempt + 1) * 5));
+                    }
+                }
             }
         }
+        if let Some(e) = last_error {
+            log::error!("Failed to open clipboard: {e}");
+        }
+        None
     }
 }
 

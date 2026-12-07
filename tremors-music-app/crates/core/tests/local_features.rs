@@ -177,6 +177,28 @@ fn sleep_timer_fades_and_can_finish_a_track_but_expires_while_paused() {
         TimerState::Expired
     );
     assert!(timer.stop_at_track_end(now + Duration::from_secs(30)));
+    // Smooth fade before deadline when finish_track will end on the current track (no volume cliff).
+    assert!(matches!(
+        timer.state(now + Duration::from_secs(28), true, Some(Duration::from_secs(5))),
+        TimerState::Running { gain, .. } if (gain - 0.5).abs() < 0.001
+    ));
+    // Short/zero duration with finish_track still keeps the fade window for track end.
+    let immediate = SleepTimer::new(now, Duration::ZERO, true, Duration::from_secs(10));
+    assert_eq!(
+        immediate.state(now, true, Some(Duration::from_secs(5))),
+        TimerState::Finishing { gain: 0.5 }
+    );
+    // Unknown track duration keeps full gain instead of muting.
+    assert_eq!(
+        immediate.state(now, true, None),
+        TimerState::Finishing { gain: 1. }
+    );
+    // Huge duration must not panic on Instant overflow.
+    let huge = SleepTimer::new(now, Duration::MAX, false, Duration::from_secs(10));
+    assert!(matches!(
+        huge.state(now, true, None),
+        TimerState::Running { .. }
+    ));
 }
 #[test]
 fn folder_art_changes_invalidate_scanner_cache() {

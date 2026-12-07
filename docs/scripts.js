@@ -4,9 +4,22 @@
   // Product content and release links work without this enhancement.
   const status = document.getElementById("stats-status");
   if (!status) return;
+  status.textContent = "Loading public GitHub statistics…";
 
   const api = "https://api.github.com/repos/qtremors/tremors-music";
+  const maxPages = 20;
   const number = new Intl.NumberFormat();
+  const safeGitHubUrl = (candidate, expectedHost) => {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol === "https:" && parsed.hostname === expectedHost) {
+        return parsed.href;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
   const show = (id, value) => {
     const element = document.getElementById(id);
     if (element) element.textContent = number.format(value);
@@ -20,19 +33,22 @@
     return response;
   };
   const assetDownloads = (release) =>
-    release.assets.reduce((total, asset) => total + asset.download_count, 0);
+    (release.assets || []).reduce((total, asset) => total + (asset.download_count || 0), 0);
 
   const totalDownloads = async () => {
     let total = 0;
     let url = `${api}/releases?per_page=100`;
-    while (url) {
+    let pages = 0;
+    while (url && pages < maxPages) {
+      pages += 1;
       const response = await request(url);
       const releases = await response.json();
       total += releases.reduce((sum, release) => sum + assetDownloads(release), 0);
       const next = (response.headers.get("link") || "")
         .split(",")
         .find((part) => /;\s*rel="next"/.test(part));
-      url = next ? next.match(/<([^>]+)>/)?.[1] : null;
+      const nextRaw = next ? next.match(/<([^>]+)>/)?.[1] : null;
+      url = nextRaw ? safeGitHubUrl(nextRaw, "api.github.com") : null;
     }
     return total;
   };
@@ -45,11 +61,16 @@
       }),
       request(`${api}/releases/latest`).then((response) => response.json()).then((release) => {
         show("gh-latest-downloads", assetDownloads(release));
-        const link = document.createElement("a");
-        link.href = release.html_url;
-        link.textContent = release.tag_name;
-        document.getElementById("release-meta").replaceChildren("Latest on GitHub: ", link);
-        document.getElementById("latest-downloads-link").href = release.html_url;
+        const releaseUrl = safeGitHubUrl(release.html_url, "github.com");
+        if (releaseUrl) {
+          const link = document.createElement("a");
+          link.href = releaseUrl;
+          link.textContent = release.tag_name;
+          const releaseMeta = document.getElementById("release-meta");
+          if (releaseMeta) releaseMeta.replaceChildren("Latest on GitHub: ", link);
+          const latestLink = document.getElementById("latest-downloads-link");
+          if (latestLink) latestLink.href = releaseUrl;
+        }
       }),
       totalDownloads().then((total) => show("gh-total-downloads", total)),
     ]);

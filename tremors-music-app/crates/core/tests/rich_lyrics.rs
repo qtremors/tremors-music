@@ -75,3 +75,68 @@ fn richer_sidecars_invalidate_the_incremental_scan_fingerprint() {
     std::fs::write(path.with_extension("txt"), "plain lyrics").unwrap();
     assert_ne!(ttml.2, scanner::fingerprint(&path).2);
 }
+
+#[test]
+fn bom_indented_ttml_nested_spans_and_lrc_edge_cases_parse_cleanly() {
+    // BOM-prefixed indented TTML with nested spans and same-timestamp translation paragraph.
+    let ttml = "\u{FEFF}<tt xmlns=\"http://www.w3.org/ns/ttml\"><body><div>\n  <p begin=\"10s\">\n    <span begin=\"2s\"><span begin=\"500ms\">Hello</span></span>\n    <span begin=\"3s\">world</span>\n  </p>\n  <p begin=\"10s\">Hola mundo</p>\n</div></body></tt>";
+    let lines = parse_lrc(ttml);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].seconds, 10.);
+    assert_eq!(lines[0].text, "Hello world\nHola mundo");
+    assert_eq!(lines[0].words.len(), 2);
+    assert_eq!(lines[0].words[0].seconds, 12.5);
+    assert_eq!(lines[0].words[1].seconds, 13.);
+    assert_eq!(
+        &lines[0].text[lines[0].words[0].start..lines[0].words[0].end],
+        "Hello"
+    );
+    assert_eq!(
+        &lines[0].text[lines[0].words[1].start..lines[0].words[1].end],
+        "world"
+    );
+
+    // BOM-prefixed LRC starting with <Intro>, uppercase OFFSET, spaced multi-timestamps, colon centiseconds.
+    let lrc = "\u{FEFF}<Intro>\n[OFFSET: +500]\n[00:10.00] [01:20:50]Chorus\n";
+    let lines = parse_lrc(lrc);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].seconds, 10.5);
+    assert_eq!(lines[0].text, "Chorus");
+    assert_eq!(lines[1].seconds, 81.);
+    assert_eq!(lines[1].text, "Chorus");
+
+    // Moderate nested <p> elements finish linearly without duplicating text; extreme depth is rejected safely.
+    let mut moderate = String::from("<tt><body>");
+    for _ in 0..40 {
+        moderate.push_str("<p begin=\"1s\">");
+    }
+    moderate.push_str("deep");
+    for _ in 0..40 {
+        moderate.push_str("</p>");
+    }
+    moderate.push_str("</body></tt>");
+    let lines = parse_lrc(&moderate);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text, "deep");
+
+    let mut extreme = String::from("<tt><body>");
+    for _ in 0..2_000 {
+        extreme.push_str("<p begin=\"1s\">");
+    }
+    extreme.push_str("too-deep");
+    for _ in 0..2_000 {
+        extreme.push_str("</p>");
+    }
+    extreme.push_str("</body></tt>");
+    assert!(parse_lrc(&extreme).is_empty());
+
+    // Malformed TTML pasted into a default .lrc sidecar must be rejected on save.
+    let temp = tempfile::tempdir().unwrap();
+    let song = Song {
+        path: temp.path().join("track.mp3"),
+        ..Default::default()
+    };
+    let mut doc = lyrics::file::read(&song).unwrap();
+    doc.text = "<tt><p begin=\"1s\">unclosed".into();
+    assert!(lyrics::file::save(&doc).is_err());
+}

@@ -14,6 +14,10 @@ impl MusicApp {
             self.overlay_return_focus = window
                 .focused(cx)
                 .filter(|focus| self.focus.contains(focus, window));
+        } else if matches!(self.overlay, Some(Overlay::RestoreBackup))
+            && !matches!(overlay, Overlay::RestoreBackup)
+        {
+            self.backup_review = None;
         }
         self.overlay_scroll = ScrollHandle::new();
         match &overlay {
@@ -21,7 +25,7 @@ impl MusicApp {
                 .playlist_name
                 .update(cx, |input, cx| input.focus(window, cx)),
             Overlay::RelocateFolder(_) => self
-                .folder_path
+                .relocate_path
                 .update(cx, |input, cx| input.focus(window, cx)),
             _ => window.focus(&self.overlay_focus, cx),
         }

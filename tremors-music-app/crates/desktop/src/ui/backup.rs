@@ -10,7 +10,7 @@ pub(super) struct BackupReview {
     preferences: bool,
     _subscriptions: Vec<Subscription>,
     matching: usize,
-    matching_key: Option<(String, String, usize)>,
+    matching_key: Option<(String, String, u64)>,
 }
 impl MusicApp {
     pub(in crate::ui) fn review_backup(
@@ -19,6 +19,13 @@ impl MusicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            self.overlay,
+            Some(Overlay::CloseUnsaved | Overlay::DiscardEdits(..))
+        ) {
+            self.status = "Finish or discard your unsaved edits before restoring a backup.".into();
+            return;
+        }
         let from = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Original folder (optional)")
@@ -63,11 +70,7 @@ impl MusicApp {
         };
         let from = review.from.read(cx).value().trim().to_owned();
         let to = review.to.read(cx).value().trim().to_owned();
-        let key = (
-            from.clone(),
-            to.clone(),
-            Arc::as_ptr(&self.snapshot) as usize,
-        );
+        let key = (from.clone(), to.clone(), self.snapshot_revision);
         if review.matching_key.as_ref() != Some(&key) {
             let mapping = (!from.is_empty() && !to.is_empty())
                 .then(|| (PathBuf::from(from), PathBuf::from(to)));

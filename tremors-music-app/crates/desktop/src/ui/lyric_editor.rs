@@ -21,13 +21,23 @@ impl MusicApp {
     pub(in crate::ui) fn receive_lyrics(
         &mut self,
         document: tremors_core::lyrics::file::Document,
+        saved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.page != Page::LyricsEditor(document.song_id) {
             return;
         }
-        let saved = self.lyric_editor.as_ref().is_some_and(|e| e.saving);
+        // Never allow a stale ReadLyrics response to overwrite active unsaved edits or an in-flight save.
+        if !saved
+            && self
+                .lyric_editor
+                .as_ref()
+                .is_some_and(|e| e.document.song_id == document.song_id && (e.dirty || e.saving))
+        {
+            return;
+        }
+        self.lyric_error = None;
         if saved {
             self.status = "Lyrics saved beside your music.".into();
         }
@@ -79,7 +89,7 @@ impl MusicApp {
                 .lyric_offsets
                 .entry(song.path.clone())
                 .or_default();
-            *offset = (*offset + delta).clamp(-10_000, 10_000);
+            *offset = offset.saturating_add(delta).clamp(-10_000, 10_000);
             self.persist_modes();
             self.lyric_index = None;
             cx.notify();
@@ -113,6 +123,7 @@ impl MusicApp {
                         .ghost()
                         .small()
                         .label("−")
+                        .accessibility_label("Show lyrics 100 milliseconds earlier")
                         .tooltip("Show lyrics 100 ms earlier")
                         .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(-100, cx))),
                 )
@@ -136,6 +147,7 @@ impl MusicApp {
                         .ghost()
                         .small()
                         .label("+")
+                        .accessibility_label("Show lyrics 100 milliseconds later")
                         .tooltip("Show lyrics 100 ms later")
                         .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(100, cx))),
                 )
@@ -169,6 +181,49 @@ impl MusicApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(editor) = &self.lyric_editor else {
+            if let Some(error) = &self.lyric_error {
+                let song_id = match self.page {
+                    Page::LyricsEditor(id) => Some(id),
+                    _ => None,
+                };
+                return div()
+                    .px_8()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Could not open local lyrics"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(error.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when_some(song_id, |d, id| {
+                                d.child(
+                                    Button::new("retry-lyrics-load")
+                                        .primary()
+                                        .label("Retry")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.lyric_error = None;
+                                            this.send_library(LibraryCommand::ReadLyrics(id));
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(Button::new("lyrics-error-back").label("Back").on_click(
+                                cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+                            )),
+                    )
+                    .into_any_element();
+            }
             return div()
                 .px_8()
                 .child("Opening local lyrics…")

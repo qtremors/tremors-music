@@ -48,11 +48,16 @@ impl MusicApp {
                 IconName::ListMusic,
             ),
         ] {
-            let focus = self.collection_focus(label, scrolling::FocusTarget::Body(0), window, cx);
+            let focus = self.collection_focus(
+                &format!("home-quick-{label}"),
+                scrolling::FocusTarget::Body(0),
+                window,
+                cx,
+            );
             let keyboard_page = page.clone();
             shortcuts = shortcuts.child(
                 div()
-                    .id(label)
+                    .id(SharedString::from(format!("home-quick-{label}")))
                     .track_focus(&focus)
                     .tab_index(0)
                     .key_context("CollectionCard")
@@ -179,7 +184,7 @@ impl MusicApp {
                 strip = strip.child(div().w(px(card_width)).flex_shrink_0().child(
                     self.render_collection_card(
                         row.clone(),
-                        format!("home-{section_index}-{index}"),
+                        format!("home-shelf-{}-{index}", section.title),
                         scrolling::FocusTarget::Shelf {
                             scroll: scroll.clone(),
                             item: index,
@@ -257,7 +262,7 @@ impl MusicApp {
             ),
         ] {
             let focus = self.collection_focus(
-                label,
+                &format!("search-start-{label}"),
                 scrolling::FocusTarget::Body(match label {
                     "Albums" => 1,
                     "Artists" => 2,
@@ -270,7 +275,7 @@ impl MusicApp {
             let keyboard_page = page.clone();
             body = body.child(
                 div()
-                    .id(label)
+                    .id(SharedString::from(format!("search-start-{label}")))
                     .track_focus(&focus)
                     .tab_index(0)
                     .key_context("CollectionCard")

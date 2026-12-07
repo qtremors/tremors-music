@@ -62,7 +62,7 @@ impl MusicApp {
                 song_id: song.id,
                 path: song.path,
                 generation: self.generation,
-                start: Duration::from_secs_f64(self.position),
+                start: Duration::try_from_secs_f64(self.position).unwrap_or_default(),
                 gain: tremors_core::playback::replay_gain(
                     &song.details,
                     self.preferences.replay_gain,
@@ -155,8 +155,12 @@ impl MusicApp {
             return;
         }
         if self.position > 3. && !self.ended {
-            self.send_audio(AudioCommand::Seek(Duration::ZERO));
-            self.position = 0.;
+            if self.loaded || self.loading {
+                self.seek_to(0.);
+            } else {
+                self.position = 0.;
+                self.persist_queue();
+            }
         } else if self.queue.previous().is_some() {
             self.load_current();
         }
@@ -191,12 +195,18 @@ impl MusicApp {
         if self.queue.current().is_none() {
             return;
         }
-        let target = seconds.clamp(0., self.duration.max(0.));
+        let target = if seconds.is_finite() {
+            seconds.clamp(0., self.duration.max(0.))
+        } else {
+            0.
+        };
         if !self.loaded || self.ended {
             self.load_current_at(target);
         } else {
             self.position = target;
-            self.send_audio(AudioCommand::Seek(Duration::from_secs_f64(target)));
+            self.send_audio(AudioCommand::Seek(
+                Duration::try_from_secs_f64(target).unwrap_or_default(),
+            ));
             self.persist_queue();
         }
     }

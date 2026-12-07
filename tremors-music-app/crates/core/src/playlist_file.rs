@@ -36,6 +36,16 @@ pub fn normalize(path: &Path) -> PathBuf {
     result
 }
 
+const MAX_PLAYLIST_WARNINGS: usize = 100;
+
+fn push_warning(warnings: &mut Vec<String>, suppressed: &mut usize, message: String) {
+    if warnings.len() < MAX_PLAYLIST_WARNINGS {
+        warnings.push(message);
+    } else {
+        *suppressed += 1;
+    }
+}
+
 pub fn read(path: &Path) -> Result<ImportedPlaylist> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -51,49 +61,65 @@ pub fn read(path: &Path) -> Result<ImportedPlaylist> {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
     )?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Imported playlist");
     let mut playlist = ImportedPlaylist {
-        name: path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Imported playlist")
-            .chars()
-            .take(120)
-            .collect(),
+        name: stem.chars().take(120).collect(),
         paths: Vec::new(),
         warnings: Vec::new(),
     };
-    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        let line = line.trim();
+    let mut suppressed = 0usize;
+    for (index, raw_line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let entry = if line.starts_with("file:") {
+        let is_file_url = line.len() >= 5 && line.as_bytes()[..5].eq_ignore_ascii_case(b"file:");
+        let entry = if is_file_url {
             match url::Url::parse(line)
                 .ok()
                 .and_then(|url| url.to_file_path().ok())
             {
                 Some(path) => path,
                 None => {
-                    playlist
-                        .warnings
-                        .push(format!("Line {}: unsupported file URL", index + 1));
+                    push_warning(
+                        &mut playlist.warnings,
+                        &mut suppressed,
+                        format!("Line {}: unsupported file URL", index + 1),
+                    );
                     continue;
                 }
             }
         } else if line.contains("://") {
-            playlist.warnings.push(format!(
-                "Line {}: only local music files can be imported",
-                index + 1
-            ));
+            push_warning(
+                &mut playlist.warnings,
+                &mut suppressed,
+                format!("Line {}: only local music files can be imported", index + 1),
+            );
             continue;
         } else {
             #[cfg(not(windows))]
-            if line.as_bytes().get(1) == Some(&b':') || line.starts_with("\\\\") {
-                playlist.warnings.push(format!(
-                    "Line {}: this path belongs to another operating system",
-                    index + 1
-                ));
-                continue;
+            {
+                let bytes = line.as_bytes();
+                let windows_drive = bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'\\' | b'/');
+                if windows_drive || line.starts_with("\\\\") {
+                    push_warning(
+                        &mut playlist.warnings,
+                        &mut suppressed,
+                        format!(
+                            "Line {}: this path belongs to another operating system",
+                            index + 1
+                        ),
+                    );
+                    continue;
+                }
             }
             if parent.join(line).is_file() {
                 PathBuf::from(line)
@@ -101,17 +127,28 @@ pub fn read(path: &Path) -> Result<ImportedPlaylist> {
                 PathBuf::from(line.replace('\\', "/"))
             }
         };
-        let entry = normalize(&if entry.is_absolute() {
+        let joined = if entry.is_absolute() {
             entry
         } else {
             parent.join(entry)
-        });
-        match dunce::canonicalize(&entry) {
+        };
+        // Resolve symlinks on the real path before falling back to lexical normalization so
+        // `symlink_dir/../track.flac` resolves through the symlink target's parent.
+        let resolved =
+            dunce::canonicalize(&joined).or_else(|_| dunce::canonicalize(normalize(&joined)));
+        match resolved {
             Ok(path) if path.is_file() => playlist.paths.push(path),
-            _ => playlist
-                .warnings
-                .push(format!("Missing file: {}", entry.display())),
+            _ => push_warning(
+                &mut playlist.warnings,
+                &mut suppressed,
+                format!("Missing file: {}", normalize(&joined).display()),
+            ),
         }
+    }
+    if suppressed > 0 {
+        playlist
+            .warnings
+            .push(format!("... and {suppressed} more playlist warnings"));
     }
     if playlist.paths.is_empty() {
         bail!(
@@ -160,6 +197,7 @@ pub fn write(path: &Path, songs: &[Song], relative: bool) -> Result<()> {
         } else {
             source
         };
+        let is_relative = !exported.is_absolute();
         let name = format!("{} - {}", song.artist, song.title).replace(['\r', '\n'], " ");
         let entry = exported
             .to_str()
@@ -167,14 +205,19 @@ pub fn write(path: &Path, songs: &[Song], relative: bool) -> Result<()> {
         if entry.contains(['\r', '\n']) {
             bail!("A music path contains a line break and cannot be exported");
         }
-        // Prefix relative names beginning with # so they cannot turn into M3U directives.
         #[cfg(windows)]
         let entry = entry.replace('\\', "/");
+        // Prefix relative names starting with '#', whitespace, or 'file:' so M3U import cannot
+        // misread them as comments, trimmed paths, or file URLs.
+        let needs_dot_prefix = is_relative
+            && (entry.starts_with('#')
+                || entry.chars().next().is_some_and(char::is_whitespace)
+                || (entry.len() >= 5 && entry.as_bytes()[..5].eq_ignore_ascii_case(b"file:")));
         content.push_str(&format!(
             "#EXTINF:{},{}\n{}{}\n",
             song.duration.max(0.) as u64,
             name,
-            if entry.starts_with('#') { "./" } else { "" },
+            if needs_dot_prefix { "./" } else { "" },
             entry
         ));
     }

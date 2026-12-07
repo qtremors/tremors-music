@@ -19,10 +19,18 @@ pub enum TimerState {
 
 impl SleepTimer {
     pub fn new(now: Instant, duration: Duration, finish_track: bool, fade: Duration) -> Self {
+        // Clamp huge durations to avoid Instant overflow panics.
+        let deadline = now
+            .checked_add(duration)
+            .unwrap_or_else(|| now + Duration::from_secs(86_400 * 365));
         Self {
-            deadline: now + duration,
+            deadline,
             finish_track,
-            fade: fade.min(duration),
+            fade: if finish_track {
+                fade
+            } else {
+                fade.min(duration)
+            },
         }
     }
 
@@ -52,7 +60,11 @@ impl SleepTimer {
             TimerState::Running {
                 remaining,
                 gain: if self.finish_track {
-                    1.
+                    // When the deadline falls within the current track, fade smoothly into track end.
+                    match track_remaining {
+                        Some(tr) if playing && tr >= remaining => gain(tr),
+                        _ => 1.,
+                    }
                 } else {
                     gain(remaining)
                 },

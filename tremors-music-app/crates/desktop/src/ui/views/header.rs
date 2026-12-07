@@ -35,6 +35,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ChevronLeft))
+                    .accessibility_label("Back")
                     .tooltip("Back · Alt+Left")
                     .disabled(self.history.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -61,6 +62,7 @@ impl MusicApp {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Plus))
+                    .accessibility_label("Add music folder")
                     .tooltip("Add music folder")
                     .disabled(self.picking_folder || self.scanning)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -252,6 +254,8 @@ impl MusicApp {
                         .selected(self.show_artist_albums)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_artist_albums = true;
+                            this.selection_mode = false;
+                            this.selected_songs.clear();
                             this.page_revision += 1;
                             cx.notify();
                         })),
@@ -275,6 +279,7 @@ impl MusicApp {
                 Button::new("playlist-options")
                     .ghost()
                     .icon(Icon::new(IconName::Ellipsis))
+                    .accessibility_label("Playlist options")
                     .tooltip("Playlist options")
                     .dropdown_menu(move |menu, _, _| {
                         let rename_view = view.clone();
@@ -344,7 +349,7 @@ impl MusicApp {
                     })),
             );
         }
-        if count > 0 {
+        if count > 0 && !(matches!(self.page, Page::Artist(_)) && self.show_artist_albums) {
             actions = actions.child(
                 Button::new("select-tracks")
                     .ghost()
@@ -419,15 +424,21 @@ impl MusicApp {
         if let Page::Album(_, artist) = &self.page {
             let artist = artist.clone();
             heading = heading.child(
-                div()
-                    .id("album-artist-link")
-                    .cursor_pointer()
-                    .text_lg()
-                    .text_color(cx.theme().primary)
-                    .child(artist.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(Page::Artist(artist.clone()), window, cx)
-                    })),
+                div().flex().child(
+                    Button::new("album-artist-link")
+                        .ghost()
+                        .px_0()
+                        .accessibility_label(format!("Open artist {artist}"))
+                        .child(
+                            div()
+                                .text_lg()
+                                .text_color(cx.theme().primary)
+                                .child(artist.clone()),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.navigate(Page::Artist(artist.clone()), window, cx)
+                        })),
+                ),
             );
         }
         heading = heading
@@ -441,7 +452,11 @@ impl MusicApp {
                 count > 0
                     || matches!(
                         self.page,
-                        Page::Playlists | Page::Artist(_) | Page::Queue | Page::Folder(_)
+                        Page::Playlists
+                            | Page::Playlist(_)
+                            | Page::Artist(_)
+                            | Page::Queue
+                            | Page::Folder(_)
                     ),
                 |d| d.child(div().mt_3().child(actions)),
             );

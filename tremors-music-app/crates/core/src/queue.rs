@@ -184,6 +184,23 @@ impl Queue {
         if from >= self.len() || to >= self.len() || from == to {
             return;
         }
+        if !self.shuffle && self.order.iter().enumerate().all(|(i, v)| i == *v) {
+            let current = self.cursor;
+            let track = self.tracks.remove(from);
+            self.tracks.insert(to, track);
+            self.cursor = current.map(|c| {
+                if c == from {
+                    to
+                } else if from < c && c <= to {
+                    c - 1
+                } else if to <= c && c < from {
+                    c + 1
+                } else {
+                    c
+                }
+            });
+            return;
+        }
         let current = self.cursor.map(|i| self.order[i]);
         let source = self.order.remove(from);
         self.order.insert(to, source);
@@ -243,25 +260,36 @@ impl Queue {
 
     pub fn reconcile(&mut self, songs: &[Song]) -> bool {
         let by_id: std::collections::HashMap<_, _> = songs.iter().map(|s| (s.id, s)).collect();
-        let missing: Vec<_> = self
-            .order
-            .iter()
-            .enumerate()
-            .filter_map(|(index, source)| {
-                (!by_id.contains_key(&self.tracks[*source].id)).then_some(index)
-            })
-            .collect();
-        let mut current_removed = false;
-        for index in missing.into_iter().rev() {
-            current_removed |= self.remove(index);
-        }
-        for song in &mut self.tracks {
-            if let Some(updated) = by_id.get(&song.id)
-                && song != *updated
-            {
-                *song = (*updated).clone();
+        let mut remap = vec![None; self.tracks.len()];
+        let mut next_tracks = Vec::with_capacity(self.tracks.len());
+        for (old_index, mut song) in self.tracks.drain(..).enumerate() {
+            if let Some(updated) = by_id.get(&song.id) {
+                if song != **updated {
+                    song = (*updated).clone();
+                }
+                remap[old_index] = Some(next_tracks.len());
+                next_tracks.push(song);
             }
         }
+        let mut current_removed = false;
+        let mut next_order = Vec::with_capacity(self.order.len());
+        let mut next_cursor = None;
+        for (pos, &source) in self.order.iter().enumerate() {
+            if let Some(mapped) = remap[source] {
+                if self.cursor == Some(pos) || (current_removed && next_cursor.is_none()) {
+                    next_cursor = Some(next_order.len());
+                }
+                next_order.push(mapped);
+            } else if self.cursor == Some(pos) {
+                current_removed = true;
+            }
+        }
+        if current_removed && next_cursor.is_none() && !next_order.is_empty() {
+            next_cursor = Some(next_order.len() - 1);
+        }
+        self.tracks = next_tracks;
+        self.order = next_order;
+        self.cursor = next_cursor;
         current_removed
     }
 

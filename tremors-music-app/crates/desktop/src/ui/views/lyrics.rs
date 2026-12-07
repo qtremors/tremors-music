@@ -21,8 +21,8 @@ impl MusicApp {
         let position = self.lyric_position();
         let offset = self.lyric_offset();
         let this = cx.entity().downgrade();
-        let lyrics = list(self.lyrics_scroll.clone(), move |index, _, cx| {
-            this.update(cx, |_this, cx| {
+        let lyrics = list(self.lyrics_scroll.clone(), move |index, window, cx| {
+            this.update(cx, |this, cx| {
                 let seconds = lines.get(index).map(|line| line.seconds);
                 let text = if synced {
                     lines.get(index).map(|line| line.text.clone())
@@ -30,21 +30,52 @@ impl MusicApp {
                     plain.get(index).cloned()
                 }
                 .unwrap_or_default();
-                let highlights: Vec<_> = lines
-                    .get(index)
-                    .into_iter()
-                    .flat_map(|line| line.words.iter())
-                    .filter(|word| word.seconds <= position)
-                    .map(|word| {
-                        (
-                            word.start..word.end,
-                            HighlightStyle {
-                                color: Some(cx.theme().primary),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect();
+                let is_active = active == Some(index);
+                let highlights: Vec<_> = if is_active {
+                    lines
+                        .get(index)
+                        .into_iter()
+                        .flat_map(|line| line.words.iter())
+                        .filter(|word| word.seconds <= position)
+                        .map(|word| {
+                            (
+                                word.start..word.end,
+                                HighlightStyle {
+                                    color: Some(cx.theme().primary),
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let display_text = if text.is_empty() {
+                    if synced {
+                        "♪".to_owned()
+                    } else {
+                        " ".to_owned()
+                    }
+                } else {
+                    text
+                };
+                let aria = if let Some(secs) = seconds {
+                    format!(
+                        "Seek to {}: {}",
+                        duration_label(secs + offset),
+                        display_text
+                    )
+                } else {
+                    display_text.clone()
+                };
+                let focus = seconds.map(|_| {
+                    this.collection_focus(
+                        &format!("lyric-{}-{index}", this.page_revision),
+                        super::super::scrolling::FocusTarget::Body(index),
+                        window,
+                        cx,
+                    )
+                });
                 div()
                     .id(("lyric", index))
                     .w_full()
@@ -54,29 +85,28 @@ impl MusicApp {
                     .when(synced, |d| d.text_2xl().cursor_pointer())
                     .when(!synced, |d| d.text_lg())
                     .text_color(
-                        if active == Some(index)
-                            && lines.get(index).is_none_or(|line| line.words.is_empty())
-                        {
+                        if is_active && lines.get(index).is_none_or(|line| line.words.is_empty()) {
                             cx.theme().primary
                         } else {
                             cx.theme().muted_foreground
                         },
                     )
-                    .when(active == Some(index), |d| d.font_weight(FontWeight::BOLD))
-                    .child(
-                        StyledText::new(if text.is_empty() {
-                            if synced {
-                                "♪".to_owned()
-                            } else {
-                                " ".to_owned()
-                            }
-                        } else {
-                            text
-                        })
-                        .with_highlights(highlights),
-                    )
+                    .when(is_active, |d| d.font_weight(FontWeight::BOLD))
+                    .when_some(focus, |d, focus| {
+                        d.track_focus(&focus)
+                            .tab_index(0)
+                            .key_context("CollectionCard")
+                            .role(gpui_kit::accesskit::Role::Button)
+                            .aria_label(aria)
+                            .focus(|d| d.bg(cx.theme().muted))
+                    })
+                    .child(StyledText::new(display_text).with_highlights(highlights))
                     .when_some(seconds, |d, seconds| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
+                        d.on_action(cx.listener(move |this, _: &ActivateCollection, _, cx| {
+                            this.seek_to(seconds + offset);
+                            cx.notify();
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.seek_to(seconds + offset);
                             cx.notify();
                         }))

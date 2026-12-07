@@ -44,12 +44,16 @@ pub struct TrackDetails {
 
 impl Song {
     pub fn matches(&self, query: &str) -> bool {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
         let text = format!(
             "{} {} {} {}",
             self.title, self.artist, self.album, self.genre
         )
         .to_lowercase();
-        query
+        trimmed
             .to_lowercase()
             .split_whitespace()
             .all(|word| text.contains(word))

@@ -39,40 +39,50 @@ fn finite(value: f32, fallback: f32) -> f32 {
 }
 #[derive(Clone, Copy, Default)]
 struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
 }
 impl Biquad {
-    fn peak(frequency: f32, gain: f32, rate: f32) -> Self {
-        if frequency >= rate * 0.49 || gain.abs() < 0.001 {
-            return Self {
-                b0: 1.,
-                ..Self::default()
-            };
+    fn set_peak(&mut self, frequency: f32, gain: f32, rate: f32) {
+        let rate = rate as f64;
+        let frequency = frequency as f64;
+        if rate <= 0. || frequency >= rate * 0.49 || gain.abs() < 0.001 {
+            self.b0 = 1.;
+            self.b1 = 0.;
+            self.b2 = 0.;
+            self.a1 = 0.;
+            self.a2 = 0.;
+            return;
         }
-        let a = 10_f32.powf(gain / 40.);
-        let w = 2. * std::f32::consts::PI * frequency / rate;
+        let a = 10_f64.powf(gain as f64 / 40.);
+        let w = 2. * std::f64::consts::PI * frequency / rate;
         let alpha = w.sin() / 2.;
+        let cos_w = w.cos();
         let a0 = 1. + alpha / a;
-        Self {
-            b0: (1. + alpha * a) / a0,
-            b1: -2. * w.cos() / a0,
-            b2: (1. - alpha * a) / a0,
-            a1: -2. * w.cos() / a0,
-            a2: (1. - alpha / a) / a0,
-            ..Self::default()
-        }
+        self.b0 = (1. + alpha * a) / a0;
+        self.b1 = -2. * cos_w / a0;
+        self.b2 = (1. - alpha * a) / a0;
+        self.a1 = -2. * cos_w / a0;
+        self.a2 = (1. - alpha / a) / a0;
     }
-    fn sample(&mut self, input: f32) -> f32 {
+    fn sample(&mut self, input: f64) -> f64 {
         let out = self.b0 * input + self.z1;
-        self.z1 = self.b1 * input - self.a1 * out + self.z2;
-        self.z2 = self.b2 * input - self.a2 * out;
-        out
+        let z1 = self.b1 * input - self.a1 * out + self.z2;
+        let z2 = self.b2 * input - self.a2 * out;
+        if out.is_finite() && z1.is_finite() && z2.is_finite() {
+            self.z1 = z1;
+            self.z2 = z2;
+            out
+        } else {
+            self.z1 = 0.;
+            self.z2 = 0.;
+            0.
+        }
     }
 }
 pub(super) struct Processor {
@@ -84,6 +94,7 @@ pub(super) struct Processor {
 }
 impl Processor {
     pub fn new(channels: usize, rate: u32, effects: Effects) -> Self {
+        let channels = channels.max(1);
         let mut p = Self {
             filters: vec![[Biquad::default(); 10]; channels],
             effects: Effects::default(),
@@ -91,46 +102,79 @@ impl Processor {
             rate,
             preamp: 1.,
         };
-        p.update(effects);
+        p.rebuild_all(effects);
         p
     }
-    pub fn update(&mut self, effects: Effects) {
+    fn rebuild_all(&mut self, effects: Effects) {
         self.effects = effects.sanitized();
         self.preamp = 10_f32.powf(self.effects.preamp_db / 20.);
         for channel in &mut self.filters {
             for (i, filter) in channel.iter_mut().enumerate() {
-                *filter = Biquad::peak(FREQUENCIES[i], self.effects.bands[i], self.rate as f32);
+                filter.set_peak(FREQUENCIES[i], self.effects.bands[i], self.rate as f32);
             }
         }
     }
-    pub fn reset(&mut self) {
+    pub fn set_format(&mut self, channels: usize, rate: u32) {
+        let channels = channels.max(1);
+        if self.filters.len() == channels && self.rate == rate {
+            return;
+        }
+        self.filters = vec![[Biquad::default(); 10]; channels];
+        self.rate = rate;
+        self.channel %= channels;
+        let effects = self.effects.clone();
+        self.rebuild_all(effects);
+    }
+    pub fn update(&mut self, effects: Effects) {
+        let next = effects.sanitized();
+        let prev_bands = self.effects.bands;
+        let enabling = !self.effects.enabled && next.enabled;
+        self.effects = next;
+        self.preamp = 10_f32.powf(self.effects.preamp_db / 20.);
+        for channel in &mut self.filters {
+            for (i, filter) in channel.iter_mut().enumerate() {
+                if enabling {
+                    filter.z1 = 0.;
+                    filter.z2 = 0.;
+                }
+                if (prev_bands[i] - self.effects.bands[i]).abs() > f32::EPSILON || enabling {
+                    filter.set_peak(FREQUENCIES[i], self.effects.bands[i], self.rate as f32);
+                }
+            }
+        }
+    }
+    /// Clear filter delay lines without disturbing interleaved channel alignment.
+    pub fn reset_filters(&mut self) {
         for channel in &mut self.filters {
             for f in channel {
                 f.z1 = 0.;
                 f.z2 = 0.;
             }
         }
-        self.channel = 0;
     }
     pub fn sample(&mut self, input: f32) -> f32 {
+        let channels = self.filters.len();
         let channel = self.channel;
-        self.channel = (self.channel + 1) % self.filters.len();
-        let mut value = input;
+        self.channel = (self.channel + 1) % channels;
+        let mut value = if input.is_finite() { input as f64 } else { 0. };
         if self.effects.enabled {
             for filter in &mut self.filters[channel] {
                 value = filter.sample(value);
             }
         }
-        value *= self.preamp;
-        if self.filters.len() >= 2 {
-            if channel == 0 && self.effects.balance > 0. {
-                value *= 1. - self.effects.balance;
-            } else if channel == 1 && self.effects.balance < 0. {
-                value *= 1. + self.effects.balance;
+        let mut out = (value as f32) * self.preamp;
+        if channels >= 2 {
+            // Stereo L/R (0, 1) and surround side/rear L/R (4/6, 5/7); leave Center/LFE (2, 3) centered.
+            let is_left = channel == 0 || (channels >= 6 && matches!(channel, 4 | 6));
+            let is_right = channel == 1 || (channels >= 6 && matches!(channel, 5 | 7));
+            if is_left && self.effects.balance > 0. {
+                out *= 1. - self.effects.balance;
+            } else if is_right && self.effects.balance < 0. {
+                out *= 1. + self.effects.balance;
             }
         }
-        if value.is_finite() {
-            value.clamp(-1., 1.)
+        if out.is_finite() {
+            out.clamp(-1., 1.)
         } else {
             0.
         }
@@ -177,5 +221,67 @@ mod tests {
             assert!(filtered.is_finite());
         }
         assert!(output < input * 0.15);
+    }
+    #[test]
+    fn non_finite_input_does_not_latch_biquad_state() {
+        let mut effects = Effects {
+            enabled: true,
+            ..Effects::default()
+        };
+        effects.bands[4] = 6.;
+        let mut p = Processor::new(1, 48000, effects);
+        assert_eq!(p.sample(f32::NAN), 0.);
+        assert_eq!(p.sample(f32::INFINITY), 0.);
+        let mut energy = 0.;
+        for _ in 0..512 {
+            let out = p.sample(0.25);
+            assert!(out.is_finite());
+            energy += out.abs();
+        }
+        assert!(
+            energy > 50.,
+            "channel remained silenced after NaN: {energy}"
+        );
+    }
+    #[test]
+    fn balance_change_preserves_biquad_state_and_high_rate_dc_gain() {
+        let mut effects = Effects {
+            enabled: true,
+            ..Effects::default()
+        };
+        effects.bands[0] = 12.;
+        let mut p = Processor::new(2, 192000, effects.clone());
+        let mut last = 0.;
+        for _ in 0..40_000 {
+            last = p.sample(0.25);
+            let _ = p.sample(0.25);
+        }
+        assert!(
+            (last - 0.25).abs() < 0.01,
+            "192 kHz DC gain drifted: {last}"
+        );
+        // Updating balance should not zero filter delay state and cause a click.
+        effects.balance = -0.1;
+        p.update(effects);
+        let after = p.sample(0.25);
+        assert!(
+            (after - last).abs() < 0.01,
+            "unexpected discontinuity after balance update: {last} -> {after}"
+        );
+    }
+    #[test]
+    fn reset_filters_preserves_interleaved_channel_phase() {
+        let mut p = Processor::new(
+            2,
+            44100,
+            Effects {
+                balance: 1.,
+                ..Effects::default()
+            },
+        );
+        // Consume Left (channel 0 -> attenuated to 0.0); next sample is Right (channel 1).
+        assert_eq!(p.sample(0.5), 0.);
+        p.reset_filters();
+        assert_eq!(p.sample(0.5), 0.5);
     }
 }

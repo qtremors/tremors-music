@@ -62,20 +62,77 @@ fn get_dwm_interval() -> Result<Duration> {
     };
     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info) }?;
     let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
-    // Check for interval values that are impossibly low. A 29 microsecond
+    // Check for interval values that are impossibly low or invalid. A 29 microsecond
     // interval was seen (from a qpcRefreshPeriod of 60).
-    if interval < VSYNC_INTERVAL_THRESHOLD {
-        Ok(retrieve_duration(
-            timing_info.rateRefresh.uiDenominator as u64,
-            timing_info.rateRefresh.uiNumerator as u64,
-        ))
-    } else {
+    if let Some(interval) = interval
+        && interval >= VSYNC_INTERVAL_THRESHOLD
+    {
         Ok(interval)
+    } else if let Some(fallback) = retrieve_duration(
+        timing_info.rateRefresh.uiDenominator as u64,
+        timing_info.rateRefresh.uiNumerator as u64,
+    ) && fallback >= VSYNC_INTERVAL_THRESHOLD
+    {
+        Ok(fallback)
+    } else {
+        Ok(DEFAULT_VSYNC_INTERVAL)
     }
 }
 
 #[inline]
-fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Duration {
-    let ticks_per_microsecond = ticks_per_second / 1_000_000;
-    Duration::from_micros(counts / ticks_per_microsecond)
+fn retrieve_duration(counts: u64, ticks_per_second: u64) -> Option<Duration> {
+    if counts == 0 || ticks_per_second == 0 {
+        return None;
+    }
+    let nanos = (counts as u128)
+        .checked_mul(1_000_000_000)?
+        .checked_div(ticks_per_second as u128)?;
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let subsec_nanos = (nanos % 1_000_000_000) as u32;
+    Some(Duration::new(secs, subsec_nanos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retrieve_duration_handles_rational_refresh_rates_and_qpc() {
+        // 60/1 Hz -> ~16.666 ms (previously divided by zero!)
+        let hz60 = retrieve_duration(1, 60).expect("60Hz interval");
+        assert_eq!(hz60, Duration::from_nanos(16_666_666));
+
+        // 59.94 Hz (60000 / 1001)
+        let ntsc = retrieve_duration(1001, 60_000).expect("59.94Hz interval");
+        assert_eq!(ntsc, Duration::from_nanos(16_683_333));
+
+        // 144 Hz and 240 Hz
+        assert_eq!(
+            retrieve_duration(1, 144),
+            Some(Duration::from_nanos(6_944_444))
+        );
+        assert_eq!(
+            retrieve_duration(1, 240),
+            Some(Duration::from_nanos(4_166_666))
+        );
+
+        // Standard 10 MHz QPC ticks for 60 Hz (~166,666 counts)
+        let qpc = retrieve_duration(166_666, 10_000_000).expect("10MHz QPC interval");
+        assert_eq!(
+            qpc,
+            Duration::from_micros(16_666) + Duration::from_nanos(600)
+        );
+    }
+
+    #[test]
+    fn retrieve_duration_rejects_zero_and_handles_large_values() {
+        assert_eq!(retrieve_duration(0, 60), None);
+        assert_eq!(retrieve_duration(1, 0), None);
+        assert_eq!(retrieve_duration(0, 0), None);
+        // u64::MAX / 1 fits cleanly in Duration::new(u64::MAX, 0) without panicking.
+        assert_eq!(
+            retrieve_duration(u64::MAX, 1),
+            Some(Duration::new(u64::MAX, 0))
+        );
+    }
 }

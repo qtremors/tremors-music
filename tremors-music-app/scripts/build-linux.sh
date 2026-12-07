@@ -2,6 +2,15 @@
 set -euo pipefail
 app_root=$(cd "$(dirname "$0")/.." && pwd)
 repository_root=$(cd "$app_root/.." && pwd)
+if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+    case "$CARGO_TARGET_DIR" in
+        /*) target_directory=$CARGO_TARGET_DIR ;;
+        *) target_directory="$PWD/$CARGO_TARGET_DIR" ;;
+    esac
+    export CARGO_TARGET_DIR=$target_directory
+else
+    target_directory="$app_root/target"
+fi
 cd "$app_root"
 profile=${1:-release}
 if [[ "$profile" != release && "$profile" != debug ]]; then
@@ -13,6 +22,10 @@ arguments=(build --locked -p tremors-music)
 if [[ "$profile" == release ]]; then arguments+=(--release); fi
 cargo "${arguments[@]}"
 version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -1)
+if [[ -z "$version" ]]; then
+    printf 'Error: could not read workspace version from Cargo.toml\n' >&2
+    exit 1
+fi
 architecture=$(uname -m)
 case "$architecture" in
     x86_64) architecture=x64 ;;
@@ -25,7 +38,6 @@ mkdir -p dist
 staging=$(mktemp -d "$PWD/dist/linux-package.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 mkdir "$staging/$name"
-target_directory=${CARGO_TARGET_DIR:-target}
 install -m 755 "$target_directory/$profile/tremors-music" "$staging/$name/tremors-music"
 cp "$repository_root/"{LICENSE.md,README.md,DEVELOPMENT.md,RELEASES.md,CHANGELOG.md,TASKS.md,PRIVACY.md} "$staging/$name/"
 cp "$repository_root/assets/TremorsMusic.png" "$staging/$name/tremorsmusic.png"

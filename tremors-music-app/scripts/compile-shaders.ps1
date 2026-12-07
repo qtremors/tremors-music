@@ -5,7 +5,10 @@ param([string]$Compiler = $env:GPUI_FXC_PATH)
 $ErrorActionPreference = 'Stop'
 if (-not $Compiler) {
     $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-    $candidates = @(Get-ChildItem $sdkRoot -Filter fxc.exe -Recurse |
+    if (-not (Test-Path -LiteralPath $sdkRoot)) {
+        throw 'Install Windows SDK fxc.exe, or pass -Compiler.'
+    }
+    $candidates = @(Get-ChildItem -LiteralPath $sdkRoot -Filter fxc.exe -Recurse |
         Where-Object { $_.Directory.Name -eq 'x64' -and $_.Directory.Parent.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending)
     if ($candidates.Count -eq 0) { throw 'Install Windows SDK fxc.exe, or pass -Compiler.' }

@@ -50,13 +50,17 @@ impl MusicApp {
                                     .child(cover_element(cover, cover_size, cx))
                                     .child(
                                         div()
+                                            .w_full()
                                             .text_3xl()
                                             .text_center()
+                                            .line_clamp(2)
                                             .font_weight(FontWeight::BOLD)
                                             .child(title),
                                     )
                                     .child(
                                         div()
+                                            .w_full()
+                                            .truncate()
                                             .text_lg()
                                             .text_center()
                                             .text_color(cx.theme().muted_foreground)
@@ -84,6 +88,7 @@ impl MusicApp {
                         div()
                             .px_8()
                             .py_2()
+                            .truncate()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(self.status.clone()),

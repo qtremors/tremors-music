@@ -9,6 +9,49 @@ use tremors_core::metadata::PictureType;
 impl MusicApp {
     pub(in crate::ui) fn render_metadata(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(editor) = &self.metadata else {
+            if let Some(error) = &self.metadata_error {
+                let song_id = match self.page {
+                    Page::Metadata(id) => Some(id),
+                    _ => None,
+                };
+                return div()
+                    .px_8()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Could not open file metadata"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(error.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when_some(song_id, |d, id| {
+                                d.child(
+                                    Button::new("retry-metadata-load")
+                                        .primary()
+                                        .label("Retry")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.metadata_error = None;
+                                            this.send_library(LibraryCommand::ReadMetadata(id));
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(Button::new("metadata-error-back").label("Back").on_click(
+                                cx.listener(|this, _, window, cx| this.go_back(window, cx)),
+                            )),
+                    )
+                    .into_any_element();
+            }
             return div()
                 .px_8()
                 .child("Opening file metadata…")
@@ -129,15 +172,27 @@ impl MusicApp {
                                 .disabled(saving || simple_pictures),
                         ),
                 );
-            for (label, delta, icon) in [
-                ("picture-up", -1_isize, IconName::ChevronUp),
-                ("picture-down", 1, IconName::ChevronDown),
+            for (label, delta, icon, title) in [
+                (
+                    "picture-up",
+                    -1_isize,
+                    IconName::ChevronUp,
+                    "Move artwork up",
+                ),
+                (
+                    "picture-down",
+                    1,
+                    IconName::ChevronDown,
+                    "Move artwork down",
+                ),
             ] {
                 picture = picture.child(
                     Button::new((label, index))
                         .ghost()
                         .small()
                         .icon(Icon::new(icon))
+                        .tooltip(title)
+                        .accessibility_label(title)
                         .disabled(
                             saving
                                 || (delta < 0 && index == 0)

@@ -26,7 +26,9 @@ impl MusicApp {
         if self.page == Page::Folders {
             return self.render_folders(cx);
         }
-        if self.snapshot.songs.is_empty() && self.page != Page::Playlists {
+        if self.snapshot.songs.is_empty()
+            && !matches!(self.page, Page::Playlists | Page::Playlist(_))
+        {
             if !self.snapshot.roots.is_empty()
                 && (self.preferences.minimum_duration > 0
                     || !self.preferences.excluded_folders.is_empty())

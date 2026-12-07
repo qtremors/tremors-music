@@ -1,5 +1,13 @@
 # Tremors Music Changelog
 
+## [0.1.3] - 2026-12-07
+
+- Bumped the workspace version to 0.1.3 and resolved audited playback, DSP, metadata, lyric, persistence, UI accessibility, Windows backend, and packaging issues tracked in `TASKS.md`.
+- Eliminated audio seek deadlocks and speed-scaled seek offsets via worker-thread seeking, normalized mixed-format gapless joins, upgraded EQ filters to `f64` with non-finite input sanitization and phase preservation, and hardened sleep timer and ReplayGain edge cases.
+- Fixed Windows file-sharing errors in atomic metadata saves, empty-tag and duplicate-tag round trips, UTF-8 BOM and bounded linear TTML parsing, and sidecar lyric handling.
+- Migrated SQLite tables to `AUTOINCREMENT` IDs, added lossless filesystem path encoding, ordered shutdown saves, hardened folder watching, corrupt cover recovery, compact base64 backups, M3U import/export, and large-library hot paths.
+- Fixed Windows SMTC cover URLs, Linux MPRIS volume sync and quit guard, keyboard focus/shortcut conflicts, accessibility labels, Light/OLED theme contrast, Windows VSync/clipboard/IME safety, NSIS `/D=` overrides, build scripts, and website copy.
+
 ## [0.1.2] - 2026-10-22
 
 - Standardized text fields at 38 px, search at 32 px, and shared padded text areas; corrected the line-height/padding mismatch that clipped glyphs and prevented form controls from shrinking in flex layouts.

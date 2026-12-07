@@ -50,9 +50,19 @@ impl MusicApp {
             return;
         }
         if self.page != page {
+            if self.history.len() >= 100 {
+                self.history.remove(0);
+            }
             self.history.push(self.page.clone());
         }
         self.show_page(page, window, cx);
+    }
+
+    fn page_exists(&self, page: &Page) -> bool {
+        match page {
+            Page::Playlist(id) => self.snapshot.playlists.iter().any(|p| p.id == *id),
+            _ => true,
+        }
     }
 
     pub(in crate::ui) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -60,15 +70,18 @@ impl MusicApp {
             && (self.draft_dirty() || self.metadata_busy())
         {
             if !self.metadata_busy()
-                && let Some(page) = self.history.last()
+                && let Some(page) = self.history.iter().rev().find(|p| self.page_exists(p))
             {
                 self.open_overlay(Overlay::DiscardEdits(page.clone(), true), window, cx);
                 cx.notify();
             }
             return;
         }
-        if let Some(page) = self.history.pop() {
-            self.show_page(page, window, cx);
+        while let Some(page) = self.history.pop() {
+            if self.page_exists(&page) {
+                self.show_page(page, window, cx);
+                return;
+            }
         }
     }
 
@@ -89,6 +102,8 @@ impl MusicApp {
         self.page_revision += 1;
         self.metadata = None;
         self.lyric_editor = None;
+        self.metadata_error = None;
+        self.lyric_error = None;
         if let Page::LyricsEditor(id) = self.page {
             self.send_library(LibraryCommand::ReadLyrics(id));
         }
@@ -105,6 +120,28 @@ impl MusicApp {
             .update(cx, |input, cx| input.set_value("", window, cx));
         window.focus(&self.focus, cx);
         self.rebuild();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn submit_relocate_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scanning {
+            return;
+        }
+        let Some(Overlay::RelocateFolder(old)) = self.overlay.clone() else {
+            return;
+        };
+        let path = self.relocate_path.read(cx).value().trim().to_owned();
+        if path.is_empty() {
+            return;
+        }
+        self.library.cancel.store(false, Ordering::Relaxed);
+        self.scanning = true;
+        self.send_library(LibraryCommand::RelocateAndScan(old, PathBuf::from(path)));
+        self.close_overlay(window, cx);
         cx.notify();
     }
 

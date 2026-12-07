@@ -81,12 +81,7 @@ pub fn scan_cached_filtered(
         songs: Vec::new(),
         seen: existing
             .values()
-            .filter(|s| {
-                preferences
-                    .excluded_folders
-                    .iter()
-                    .any(|p| s.path.starts_with(p))
-            })
+            .filter(|s| preferences.is_path_excluded(&s.path))
             .map(|s| s.path.clone())
             .collect(),
         warnings: Vec::new(),
@@ -94,15 +89,11 @@ pub fn scan_cached_filtered(
         cancelled: false,
     };
     let mut status = ScanProgress::default();
+    let mut dir_art_cache: HashMap<PathBuf, u64> = HashMap::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| {
-            !preferences
-                .excluded_folders
-                .iter()
-                .any(|p| entry.path().starts_with(p))
-        })
+        .filter_entry(|entry| !preferences.is_path_excluded(entry.path()))
     {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
@@ -130,13 +121,21 @@ pub fn scan_cached_filtered(
             .to_string_lossy()
             .into_owned();
         let (size, modified, sidecar) = fingerprint(&path);
+        let art_stamp = path
+            .parent()
+            .map(|dir| {
+                *dir_art_cache
+                    .entry(dir.to_path_buf())
+                    .or_insert_with(|| folder_art_stamp_in(dir))
+            })
+            .unwrap_or(0);
         if existing.get(path.as_path()).is_some_and(|s| {
             s.details.file_size == size
                 && modified > 0
                 && s.details.modified_ns == modified
                 && s.details.sidecar_modified_ns == sidecar
-                && s.details.folder_art_stamp == folder_art_stamp(&path)
-                && s.cover.as_ref().is_none_or(|p| p.exists())
+                && s.details.folder_art_stamp == art_stamp
+                && s.cover.as_ref().is_none_or(|p| is_valid_cached_cover(p))
         }) {
             status.skipped += 1;
             if status.discovered % 20 == 0 {
@@ -185,13 +184,16 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
     let artist = tag
         .and_then(|t| t.artist())
         .map(|s| s.into_owned())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Unknown Artist".into());
     let album = tag
         .and_then(|t| t.album())
         .map(|s| s.into_owned())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Unknown Album".into());
     let album_artist = tag
         .and_then(|t| t.get_string(lofty::tag::ItemKey::AlbumArtist))
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or(&artist)
         .to_owned();
     let cover = tag
@@ -204,7 +206,7 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
         .and_then(|pic| cache_cover(pic.data(), covers).ok())
         .or_else(|| {
             folder_art(path)
-                .and_then(|art| std::fs::read(art).ok())
+                .and_then(|art| read_bounded_art(&art))
                 .and_then(|bytes| cache_cover(&bytes, covers).ok())
         });
     Ok(Song {
@@ -222,9 +224,13 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
         year: tag
             .and_then(|t| {
                 t.get_string(lofty::tag::ItemKey::RecordingDate)
-                    .or_else(|| t.get_string(lofty::tag::ItemKey::Year))
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        t.get_string(lofty::tag::ItemKey::Year)
+                            .filter(|s| !s.trim().is_empty())
+                    })
             })
-            .and_then(|s| s.get(..4))
+            .and_then(|s| s.trim().get(..4))
             .and_then(|s| s.parse().ok()),
         track: tag.and_then(|t| t.track()),
         disc: tag.and_then(|t| t.disk()),
@@ -237,13 +243,13 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
                 })
                 .unwrap_or_default();
             let synced = tag.and_then(embedded_synced_lyrics);
-            let lyrics = ["lrc", "ttml", "txt"]
+            let lyrics = ["lrc", "LRC", "ttml", "TTML", "txt", "TXT"]
                 .into_iter()
                 .find_map(|extension| {
                     let sidecar = path.with_extension(extension);
                     std::fs::metadata(&sidecar)
                         .ok()
-                        .filter(|m| m.len() <= 2_000_000)
+                        .filter(|m| m.is_file() && m.len() <= 2_000_000)
                         .and_then(|_| std::fs::read_to_string(&sidecar).ok())
                         .filter(|s| !s.trim().is_empty())
                 })
@@ -294,12 +300,39 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
     })
 }
 
+/// Fast integrity check for cached PNG covers: verifies PNG header, dimensions, and IEND trailer
+/// so truncated/corrupt cache files are regenerated on rescan.
+pub(crate) fn is_valid_cached_cover(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 33 {
+        return false;
+    }
+    let mut header = [0u8; 8];
+    if file.read_exact(&mut header).is_err() || header != *b"\x89PNG\r\n\x1a\n" {
+        return false;
+    }
+    let mut trailer = [0u8; 12];
+    if file.seek(SeekFrom::End(-12)).is_err()
+        || file.read_exact(&mut trailer).is_err()
+        || trailer != *b"\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+    {
+        return false;
+    }
+    image::image_dimensions(path).is_ok()
+}
+
 pub(crate) fn cache_cover(bytes: &[u8], covers: &Path) -> Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hash);
     let target = covers.join(format!("{:016x}.png", hash.finish()));
-    if !target.exists() {
+    if !is_valid_cached_cover(&target) {
         std::fs::create_dir_all(covers)?;
         let mut reader =
             image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
@@ -313,34 +346,46 @@ pub(crate) fn cache_cover(bytes: &[u8], covers: &Path) -> Result<PathBuf> {
         image
             .thumbnail(512, 512)
             .write_to(&mut temporary, image::ImageFormat::Png)?;
+        temporary.as_file().sync_all()?;
         temporary.persist(&target).map_err(|e| e.error)?;
     }
     Ok(target)
 }
 
+fn file_modified_ns(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
+}
+
 pub fn fingerprint(path: &Path) -> (u64, u64, u64) {
-    fn modified(path: &Path) -> u64 {
-        std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64)
-    }
-    (
-        std::fs::metadata(path).map_or(0, |m| m.len()),
-        modified(path),
-        {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            for extension in ["lrc", "ttml", "txt"] {
-                modified(&path.with_extension(extension)).hash(&mut hash);
-            }
-            hash.finish()
-        },
-    )
+    let meta = std::fs::metadata(path).ok();
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let modified = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64);
+    let sidecar = {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        for extension in ["lrc", "LRC", "ttml", "TTML", "txt", "TXT"] {
+            file_modified_ns(&path.with_extension(extension)).hash(&mut hash);
+        }
+        hash.finish()
+    };
+    (size, modified, sidecar)
 }
 
 pub fn cleanup_covers(covers: &Path, songs: &[Song]) -> Result<usize> {
-    let used: HashSet<_> = songs.iter().filter_map(|s| s.cover.as_ref()).collect();
+    // Match by filename inside the covers directory so relative/symlinked TREMORS_DATA_DIR
+    // path form changes never purge referenced cache files.
+    let used_names: HashSet<_> = songs
+        .iter()
+        .filter_map(|s| s.cover.as_ref())
+        .filter_map(|p| p.file_name())
+        .map(|n| n.to_os_string())
+        .collect();
     let mut removed = 0;
     for entry in std::fs::read_dir(covers)? {
         let entry = entry?;
@@ -354,7 +399,9 @@ pub fn cleanup_covers(covers: &Path, songs: &[Song]) -> Result<usize> {
             && path.extension().is_some_and(|s| s == "png")
             && stem.len() == 16
             && stem.chars().all(|c| c.is_ascii_hexdigit())
-            && !used.contains(&path)
+            && !path
+                .file_name()
+                .is_some_and(|name| used_names.contains(name))
         {
             std::fs::remove_file(path)?;
             removed += 1;
@@ -376,7 +423,7 @@ fn embedded_synced_lyrics(tag: &lofty::tag::Tag) -> Option<String> {
         return None;
     };
     let lyrics = SynchronizedTextFrame::parse(&frame.data, frame.flags()).ok()?;
-    if lyrics.timestamp_format != TimestampFormat::MS {
+    if lyrics.timestamp_format != TimestampFormat::MS || lyrics.content.is_empty() {
         return None;
     }
     Some(
@@ -397,9 +444,19 @@ fn embedded_synced_lyrics(tag: &lofty::tag::Tag) -> Option<String> {
     )
 }
 
+fn read_bounded_art(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(20 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= 20 * 1024 * 1024).then_some(bytes)
+}
+
 /// Folder images are used when the track has no readable embedded cover.
-fn folder_art(path: &Path) -> Option<PathBuf> {
-    let parent = path.parent()?;
+fn folder_art_in(parent: &Path) -> Option<PathBuf> {
     [
         "cover.jpg",
         "cover.png",
@@ -414,13 +471,28 @@ fn folder_art(path: &Path) -> Option<PathBuf> {
     .map(|name| parent.join(name))
     .find(|p| p.is_file() && std::fs::metadata(p).is_ok_and(|m| m.len() <= 20 * 1024 * 1024))
 }
-fn folder_art_stamp(path: &Path) -> u64 {
+
+fn folder_art(path: &Path) -> Option<PathBuf> {
+    folder_art_in(path.parent()?)
+}
+
+fn folder_art_stamp_in(parent: &Path) -> u64 {
     use std::hash::{Hash, Hasher};
-    let Some(art) = folder_art(path) else {
+    let Some(art) = folder_art_in(parent) else {
         return 0;
     };
+    let meta = std::fs::metadata(&art).ok();
+    let size = meta.as_ref().map_or(0, |m| m.len());
+    let modified = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64);
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     art.hash(&mut hash);
-    fingerprint(&art).hash(&mut hash);
+    (size, modified).hash(&mut hash);
     hash.finish()
+}
+
+fn folder_art_stamp(path: &Path) -> u64 {
+    path.parent().map_or(0, folder_art_stamp_in)
 }

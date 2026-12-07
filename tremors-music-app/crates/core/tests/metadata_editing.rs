@@ -194,4 +194,103 @@ fn local_webp_artwork_is_converted_to_a_native_png_picture() {
     let artwork = metadata::load_artwork(&image, &temp.path().join("covers")).unwrap();
     assert!(artwork.picture.data().starts_with(b"\x89PNG"));
     assert!(artwork.preview.unwrap().is_file());
+    let cached = metadata::cache_artwork_file(&image, &temp.path().join("covers")).unwrap();
+    assert!(cached.is_file());
+}
+
+#[test]
+fn clearing_last_tag_and_paired_totals_and_trimmed_numbers_work() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["tone.mp3", "tone.wav", "tone-aac.m4a"] {
+        let path = fixture(name, temp.path());
+        let mut doc = metadata::read(1, &path, &temp.path().join("covers")).unwrap();
+        // TrackTotal and DiscTotal must appear as common fields on ID3v2 and MP4.
+        assert!(
+            doc.fields.iter().any(|f| f.key == ItemKey::TrackTotal),
+            "{name}: missing TrackTotal in common fields"
+        );
+        assert!(
+            doc.fields.iter().any(|f| f.key == ItemKey::DiscTotal),
+            "{name}: missing DiscTotal in common fields"
+        );
+        // Set only TrackNumber + TrackTotal with surrounding whitespace, clear everything else.
+        for f in &mut doc.fields {
+            f.value.clear();
+        }
+        doc.pictures.clear();
+        change(&mut doc, ItemKey::TrackNumber, " 2 ");
+        change(&mut doc, ItemKey::TrackTotal, " 10 ");
+        metadata::save(&doc).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        let saved = metadata::read(1, &path, &temp.path().join("covers")).unwrap();
+        assert_eq!(
+            saved
+                .fields
+                .iter()
+                .find(|f| f.key == ItemKey::TrackNumber)
+                .unwrap()
+                .value,
+            "2",
+            "{name}"
+        );
+        assert_eq!(
+            saved
+                .fields
+                .iter()
+                .find(|f| f.key == ItemKey::TrackTotal)
+                .unwrap()
+                .value,
+            "10",
+            "{name}"
+        );
+        // Clearing every remaining field/picture must succeed even when lofty strips the empty tag.
+        let mut cleared = saved;
+        for f in &mut cleared.fields {
+            f.value.clear();
+        }
+        cleared.pictures.clear();
+        metadata::save(&cleared).unwrap_or_else(|e| panic!("{name} clear: {e:#}"));
+        let reread = metadata::read(1, &path, &temp.path().join("covers")).unwrap();
+        assert!(reread.fields.iter().all(|f| f.value.is_empty()), "{name}");
+    }
+}
+
+#[test]
+fn editing_one_identical_duplicate_tag_preserves_the_second_copy() {
+    use lofty::{
+        config::WriteOptions,
+        file::TaggedFileExt,
+        tag::{ItemValue, Tag, TagExt, TagItem, TagType},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = fixture("tone.flac", temp.path());
+    let mut tag = Tag::new(TagType::VorbisComments);
+    assert!(tag.push(TagItem::new(ItemKey::Genre, ItemValue::Text("Rock".into()))));
+    assert!(tag.push(TagItem::new(ItemKey::Genre, ItemValue::Text("Rock".into()))));
+    tag.save_to_path(&path, WriteOptions::default()).unwrap();
+
+    let mut doc = metadata::read(1, &path, temp.path()).unwrap();
+    let genres: Vec<_> = doc
+        .fields
+        .iter()
+        .filter(|f| f.key == ItemKey::Genre)
+        .collect();
+    assert_eq!(genres.len(), 2);
+    doc.fields
+        .iter_mut()
+        .find(|f| f.key == ItemKey::Genre)
+        .unwrap()
+        .value = "Indie Rock".into();
+    metadata::save(&doc).unwrap();
+
+    let file = lofty::read_from_path(&path).unwrap();
+    let genres: Vec<_> = file
+        .primary_tag()
+        .unwrap()
+        .items()
+        .filter(|i| i.key() == ItemKey::Genre)
+        .filter_map(|i| i.value().text())
+        .collect();
+    assert_eq!(genres.len(), 2);
+    assert!(genres.contains(&"Rock"));
+    assert!(genres.contains(&"Indie Rock"));
 }

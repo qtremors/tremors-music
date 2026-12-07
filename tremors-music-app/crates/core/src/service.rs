@@ -8,23 +8,29 @@ use crate::{
     model::Snapshot,
     queue::QueueState,
     scanner::{self, ScanProgress},
-    settings::{AppPaths, Preferences},
+    settings::{AppPaths, Preferences, path_starts_with},
 };
 use anyhow::Result;
 use notify::{RecursiveMode, Watcher};
-use std::time::Duration;
 use std::{
-    path::PathBuf,
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
+    time::{Duration, Instant},
 };
 
 #[derive(Debug)]
 pub enum LibraryCommand {
     Refresh,
+    Shutdown {
+        session: QueueState,
+        preferences: Preferences,
+        ack: Sender<Result<(), String>>,
+    },
     Backup(PathBuf),
     ReadBackup(PathBuf),
     RestoreBackup(Box<crate::backup::Restore>),
@@ -72,6 +78,7 @@ pub enum LibraryEvent {
         warnings: Vec<String>,
     },
     LyricsLoaded(crate::lyrics::file::Document),
+    LyricsSaved(crate::lyrics::file::Document),
     LyricsError(i64, String),
     MetadataLoaded(Box<crate::metadata::MetadataDocument>),
     MetadataSaved(Box<crate::metadata::MetadataDocument>),
@@ -111,6 +118,89 @@ pub fn spawn(paths: AppPaths) -> LibraryHandle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    created_ns: u64,
+}
+
+fn dir_identity(path: &Path) -> Option<DirIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(DirIdentity {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let created_ns = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64);
+        Some(DirIdentity { created_ns })
+    }
+}
+
+fn is_relevant_watch_path(path: &Path, excluded: &[PathBuf]) -> bool {
+    if excluded.iter().any(|folder| path_starts_with(path, folder)) {
+        return false;
+    }
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && (name.starts_with(".tmp") || name.ends_with(".tmp"))
+    {
+        return false;
+    }
+    if path.is_dir() || !path.exists() {
+        // Directory changes or deletions may affect audio/lyrics/cover files inside.
+        return true;
+    }
+    if scanner::supported(path) {
+        return true;
+    }
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        e.eq_ignore_ascii_case("lrc")
+            || e.eq_ignore_ascii_case("ttml")
+            || e.eq_ignore_ascii_case("txt")
+            || e.eq_ignore_ascii_case("jpg")
+            || e.eq_ignore_ascii_case("jpeg")
+            || e.eq_ignore_ascii_case("png")
+    }) {
+        return true;
+    }
+    false
+}
+
+fn send_snapshot(library: &Library, tx: &Sender<LibraryEvent>) -> Result<()> {
+    match library.snapshot() {
+        Ok(snapshot) => {
+            tx.send(LibraryEvent::Snapshot(Arc::new(snapshot)))?;
+        }
+        Err(e) => {
+            tx.send(LibraryEvent::Error(format!(
+                "Could not refresh library snapshot: {e:#}"
+            )))?;
+        }
+    }
+    Ok(())
+}
+
+struct WatchBackoff {
+    next_attempt: Instant,
+    delay: Duration,
+    warned: bool,
+}
+
 fn worker(
     paths: AppPaths,
     rx: Receiver<LibraryCommand>,
@@ -119,40 +209,150 @@ fn worker(
 ) -> Result<()> {
     let mut library = Library::open(&paths.database)?;
     tx.send(LibraryEvent::Snapshot(Arc::new(library.snapshot()?)))?;
+    let epoch = Instant::now();
+    let elapsed_ms = move || epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+
     let dirty = Arc::new(AtomicU64::new(0));
+    let suppress_until = Arc::new(AtomicU64::new(0));
+    let excluded_shared: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+
     let changed = dirty.clone();
+    let suppress = suppress_until.clone();
+    let excluded_for_watch = excluded_shared.clone();
     let watch_errors = tx.clone();
     let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+        match notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
             Ok(event) if !matches!(event.kind, notify::EventKind::Access(_)) => {
-                changed.store(clock_ms(), Ordering::Relaxed)
+                let now_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                if now_ms < suppress.load(Ordering::Relaxed) {
+                    return;
+                }
+                let relevant = if event.paths.is_empty() {
+                    true
+                } else {
+                    let excluded = excluded_for_watch
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    event
+                        .paths
+                        .iter()
+                        .any(|p| is_relevant_watch_path(p, &excluded))
+                };
+                if relevant {
+                    changed.store(now_ms.max(1), Ordering::Relaxed);
+                }
             }
             Err(e) => {
                 let _ = watch_errors.send(LibraryEvent::Warning(format!("Folder watcher: {e}")));
             }
             _ => {}
-        })
-        .ok();
-    let mut watched = Vec::new();
-    let mut last_scan = 0;
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                let _ = tx.send(LibraryEvent::Warning(format!(
+                    "Folder watching unavailable: {e}"
+                )));
+                None
+            }
+        };
+
+    let mut watched: HashMap<PathBuf, DirIdentity> = HashMap::new();
+    let mut retry_backoff: HashMap<PathBuf, WatchBackoff> = HashMap::new();
+    let mut config_dirty = true;
+    let mut cached_roots: Vec<PathBuf> = Vec::new();
+    let mut cached_watch_enabled = true;
+    let mut last_scan: u64 = 0;
+
     loop {
-        let (roots, watch_enabled) = library.watch_config()?;
+        if config_dirty {
+            match library.watch_config() {
+                Ok((roots, watch_enabled, excluded)) => {
+                    cached_roots = roots;
+                    cached_watch_enabled = watch_enabled;
+                    if let Ok(mut guard) = excluded_shared.lock() {
+                        *guard = excluded;
+                    }
+                    retry_backoff.retain(|root, _| cached_roots.contains(root));
+                    config_dirty = false;
+                }
+                Err(e) => {
+                    tx.send(LibraryEvent::Warning(format!(
+                        "Could not read folder watch settings: {e:#}"
+                    )))?;
+                }
+            }
+        }
         if let Some(watcher) = &mut watcher {
-            let wanted = if watch_enabled {
-                roots.clone()
+            let wanted: Vec<PathBuf> = if cached_watch_enabled {
+                cached_roots.clone()
             } else {
                 Vec::new()
             };
-            for root in watched.iter().filter(|r| !wanted.contains(r)) {
-                let _ = watcher.unwatch(root);
+            // Drop stale registrations when a root is removed, disappears, or is recreated
+            // with a different directory identity (CORE-002).
+            let stale: Vec<PathBuf> = watched
+                .iter()
+                .filter_map(|(root, saved_id)| {
+                    if !wanted.contains(root) {
+                        return Some(root.clone());
+                    }
+                    match dir_identity(root) {
+                        Some(current_id) if current_id == *saved_id => None,
+                        _ => Some(root.clone()),
+                    }
+                })
+                .collect();
+            for root in stale {
+                let _ = watcher.unwatch(&root);
+                watched.remove(&root);
             }
-            watched.retain(|r| wanted.contains(r));
+            let now = Instant::now();
             for root in wanted {
-                if !watched.contains(&root)
-                    && root.is_dir()
-                    && watcher.watch(&root, RecursiveMode::Recursive).is_ok()
+                if watched.contains_key(&root) {
+                    continue;
+                }
+                if retry_backoff
+                    .get(&root)
+                    .is_some_and(|entry| now < entry.next_attempt)
                 {
-                    watched.push(root);
+                    continue;
+                }
+                if let Some(id) = dir_identity(&root) {
+                    match watcher.watch(&root, RecursiveMode::Recursive) {
+                        Ok(()) => {
+                            watched.insert(root.clone(), id);
+                            retry_backoff.remove(&root);
+                            // Trigger a debounced scan when a previously missing/recreated root returns.
+                            if last_scan > 0 {
+                                dirty.store(elapsed_ms().max(1), Ordering::Relaxed);
+                            }
+                        }
+                        Err(e) => {
+                            let entry = retry_backoff.entry(root.clone()).or_insert(WatchBackoff {
+                                next_attempt: now,
+                                delay: Duration::from_secs(2),
+                                warned: false,
+                            });
+                            if !entry.warned {
+                                let _ = tx.send(LibraryEvent::Warning(format!(
+                                    "Could not watch {}: {e}",
+                                    root.display()
+                                )));
+                                entry.warned = true;
+                            }
+                            entry.next_attempt = now + entry.delay;
+                            entry.delay = (entry.delay * 2).min(Duration::from_secs(60));
+                        }
+                    }
+                } else {
+                    let entry = retry_backoff.entry(root).or_insert(WatchBackoff {
+                        next_attempt: now,
+                        delay: Duration::from_secs(2),
+                        warned: false,
+                    });
+                    entry.next_attempt = now + entry.delay;
+                    entry.delay = (entry.delay * 2).min(Duration::from_secs(60));
                 }
             }
         }
@@ -161,11 +361,12 @@ fn worker(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let change = dirty.load(Ordering::Relaxed);
-                if watch_enabled
+                let now_ms = elapsed_ms();
+                if cached_watch_enabled
                     && change > 0
-                    && clock_ms().saturating_sub(change) >= 1500
-                    && clock_ms().saturating_sub(last_scan) >= 5000
-                    && !roots.is_empty()
+                    && now_ms.saturating_sub(change) >= 1500
+                    && (last_scan == 0 || now_ms.saturating_sub(last_scan) >= 5000)
+                    && !cached_roots.is_empty()
                 {
                     dirty.store(0, Ordering::Relaxed);
                     cancel.store(false, Ordering::Relaxed);
@@ -175,6 +376,18 @@ fn worker(
                 }
             }
         };
+        if let LibraryCommand::Shutdown {
+            session,
+            preferences,
+            ack,
+        } = command
+        {
+            let outcome = library
+                .save_shutdown_state(&session, &preferences)
+                .map_err(|e| format!("{e:#}"));
+            let _ = ack.send(outcome);
+            break;
+        }
         let folder_change = match &command {
             LibraryCommand::AddFolderAndScan(path) => Some(library.add_root(path)),
             LibraryCommand::RelocateAndScan(old, new) => Some(library.replace_root(old, new)),
@@ -185,7 +398,8 @@ fn worker(
                 tx.send(LibraryEvent::Error(format!("{e:#}")))?;
                 continue;
             }
-            tx.send(LibraryEvent::Snapshot(Arc::new(library.snapshot()?)))?;
+            config_dirty = true;
+            send_snapshot(&library, tx)?;
             command = LibraryCommand::Scan;
         }
         if let LibraryCommand::Session(state) = &command {
@@ -198,9 +412,18 @@ fn worker(
         }
         if let Some(result) = operations::execute(&command, &mut library, &paths) {
             match result {
-                Ok(event) => {
-                    tx.send(event)?;
-                    tx.send(LibraryEvent::Snapshot(Arc::new(library.snapshot()?)))?;
+                Ok(outcome) => {
+                    if outcome.modified_music_files {
+                        suppress_until.store(elapsed_ms().saturating_add(1500), Ordering::Relaxed);
+                        dirty.store(0, Ordering::Relaxed);
+                    }
+                    if matches!(command, LibraryCommand::RestoreBackup(_)) {
+                        config_dirty = true;
+                    }
+                    tx.send(outcome.event)?;
+                    if outcome.mutates_library {
+                        send_snapshot(&library, tx)?;
+                    }
                 }
                 Err(error) => {
                     let message = format!("{error:#}");
@@ -221,9 +444,18 @@ fn worker(
             }
             continue;
         }
+        let touches_config = matches!(
+            command,
+            LibraryCommand::AddFolder(_)
+                | LibraryCommand::RemoveFolder(_)
+                | LibraryCommand::ReplaceFolder(_, _)
+                | LibraryCommand::Preferences(_)
+                | LibraryCommand::Reset(_)
+        );
         let result = (|| -> Result<()> {
             match command {
-                LibraryCommand::Backup(_)
+                LibraryCommand::Shutdown { .. }
+                | LibraryCommand::Backup(_)
                 | LibraryCommand::ReadBackup(_)
                 | LibraryCommand::RestoreBackup(_)
                 | LibraryCommand::ReadLyrics(_)
@@ -267,7 +499,7 @@ fn worker(
                 LibraryCommand::RemoveEntry(id) => library.remove_entry(id)?,
                 LibraryCommand::MoveEntry(pl, id, delta) => library.move_entry(pl, id, delta)?,
                 LibraryCommand::Scan => {
-                    last_scan = clock_ms();
+                    last_scan = elapsed_ms().max(1);
                     dirty.store(0, Ordering::Relaxed);
                     let snapshot = library.full_snapshot()?;
                     let roots = snapshot.roots;
@@ -278,6 +510,7 @@ fn worker(
                     let mut imported = 0;
                     let mut warnings = Vec::new();
                     let mut cancelled = false;
+                    let mut existing_songs = snapshot.songs;
                     for root in roots {
                         if cancel.load(Ordering::Relaxed) {
                             cancelled = true;
@@ -287,7 +520,7 @@ fn worker(
                             &root,
                             &paths.covers,
                             cancel,
-                            &snapshot.songs,
+                            &existing_songs,
                             &snapshot.preferences,
                             |p| {
                                 let _ = tx.send(LibraryEvent::ScanProgress(p));
@@ -306,6 +539,10 @@ fn worker(
                                     &scan.seen,
                                     scan.can_prune,
                                 )?;
+                                // Keep cached songs fresh across overlapping roots.
+                                if !scan.songs.is_empty() {
+                                    existing_songs.extend(scan.songs);
+                                }
                             }
                             Err(e) => warnings.push(format!("{}: {e:#}", root.display())),
                         }
@@ -325,18 +562,13 @@ fn worker(
             }
             Ok(())
         })();
+        if touches_config {
+            config_dirty = true;
+        }
         if let Err(e) = result {
             tx.send(LibraryEvent::Error(format!("{e:#}")))?;
         }
-        tx.send(LibraryEvent::Snapshot(Arc::new(library.snapshot()?)))?;
+        send_snapshot(&library, tx)?;
     }
     Ok(())
-}
-
-fn clock_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u64::MAX as u128) as u64
 }

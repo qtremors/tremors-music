@@ -110,12 +110,87 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn normalize_excluded_folder(path: &std::path::Path) -> Option<PathBuf> {
+        if path.as_os_str().is_empty() {
+            return None;
+        }
+        Some(dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let mut unique = Vec::new();
+        for folder in self.excluded_folders {
+            if let Some(normalized) = Self::normalize_excluded_folder(&folder)
+                && !unique
+                    .iter()
+                    .any(|existing: &PathBuf| path_eq(existing, &normalized))
+            {
+                unique.push(normalized);
+            }
+        }
+        self.excluded_folders = unique;
+        for offset in self.lyric_offsets.values_mut() {
+            *offset = (*offset).clamp(-10_000, 10_000);
+        }
+        self
+    }
+
+    pub fn is_path_excluded(&self, path: &std::path::Path) -> bool {
+        self.excluded_folders.iter().any(|folder| {
+            if folder.as_os_str().is_empty() {
+                return false;
+            }
+            if path_starts_with(path, folder) {
+                return true;
+            }
+            // Handle symlinked exclusion paths stored before canonicalization.
+            dunce::canonicalize(folder)
+                .ok()
+                .is_some_and(|canonical| path_starts_with(path, &canonical))
+        })
+    }
+
     pub fn includes(&self, song: &crate::model::Song) -> bool {
-        song.duration >= f64::from(self.minimum_duration)
-            && !self
-                .excluded_folders
-                .iter()
-                .any(|folder| song.path.starts_with(folder))
+        song.duration >= f64::from(self.minimum_duration) && !self.is_path_excluded(&song.path)
+    }
+}
+
+fn path_eq(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+pub(crate) fn path_starts_with(path: &std::path::Path, prefix: &std::path::Path) -> bool {
+    if prefix.as_os_str().is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let mut p = path.components();
+        for pre in prefix.components() {
+            let Some(cur) = p.next() else {
+                return false;
+            };
+            if !cur
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&pre.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(prefix)
     }
 }
 
@@ -128,14 +203,15 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn discover() -> Result<Self> {
-        let data = if let Some(path) = std::env::var_os("TREMORS_DATA_DIR") {
-            PathBuf::from(path)
-        } else {
-            ProjectDirs::from("com", "Tremors", "Tremors Music")
-                .context("Cannot locate the local application data directory")?
-                .data_local_dir()
-                .to_path_buf()
-        };
+        let data =
+            if let Some(path) = std::env::var_os("TREMORS_DATA_DIR").filter(|v| !v.is_empty()) {
+                PathBuf::from(path)
+            } else {
+                ProjectDirs::from("com", "Tremors", "Tremors Music")
+                    .context("Cannot locate the local application data directory")?
+                    .data_local_dir()
+                    .to_path_buf()
+            };
         Self::at(data)
     }
 

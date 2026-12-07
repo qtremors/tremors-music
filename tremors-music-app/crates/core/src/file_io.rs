@@ -12,6 +12,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = temporary.as_file().set_permissions(meta.permissions());
+    }
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
     temporary
