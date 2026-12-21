@@ -6,6 +6,7 @@ pub mod dsd;
 pub mod effects;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod output;
+pub mod replaygain;
 pub mod resampler;
 #[cfg(any(windows, target_os = "linux"))]
 mod worker;

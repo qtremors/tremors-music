@@ -391,6 +391,13 @@ impl MusicApp {
                 LibraryEvent::Warning(message) => {
                     self.warnings.push(message);
                 }
+                LibraryEvent::ReplayGainProgress {
+                    done,
+                    total,
+                    current,
+                } => {
+                    self.status = format!("ReplayGain EBU R128: {done}/{total} · {current}");
+                }
                 LibraryEvent::Error(message) => {
                     self.status = message;
                     self.scanning = false;

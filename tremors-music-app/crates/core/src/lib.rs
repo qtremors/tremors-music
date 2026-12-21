@@ -12,6 +12,7 @@ pub mod queue;
 pub mod scanner;
 pub mod service;
 pub mod settings;
+pub mod smart;
 
 mod file_io;
 pub mod metadata;

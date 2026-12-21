@@ -91,8 +91,10 @@ pub enum BrowsePage {
     MostPlayed,
     RecentlyPlayed,
     Metadata(i64),
+    BatchMetadata(Vec<i64>),
     LyricsEditor(i64),
     Playlist(i64),
+    SmartPlaylist(String),
     Album(String, String),
     Artist(String),
     Queue,
@@ -213,7 +215,9 @@ pub fn build_rows(
         Page::Artists => {
             let mut groups: BTreeMap<String, Vec<&Song>> = BTreeMap::new();
             for s in songs {
-                groups.entry(s.artist.clone()).or_default().push(s);
+                for artist in s.split_artists() {
+                    groups.entry(artist).or_default().push(s);
+                }
             }
             for (artist, songs) in groups {
                 if !q.is_empty() && !artist.to_lowercase().contains(&q) {
@@ -234,14 +238,14 @@ pub fn build_rows(
         Page::Genres => {
             let mut groups: BTreeMap<String, Vec<&Song>> = BTreeMap::new();
             for s in songs {
-                groups
-                    .entry(if s.genre.is_empty() {
-                        "Unknown genre".into()
-                    } else {
-                        s.genre.clone()
-                    })
-                    .or_default()
-                    .push(s);
+                let genres = s.split_genres();
+                if genres.is_empty() {
+                    groups.entry("Unknown genre".into()).or_default().push(s);
+                } else {
+                    for genre in genres {
+                        groups.entry(genre).or_default().push(s);
+                    }
+                }
             }
             for (genre, songs) in groups {
                 if !q.is_empty() && !genre.to_lowercase().contains(&q) {
@@ -284,6 +288,25 @@ pub fn build_rows(
                 });
             }
         }
+        Page::SmartPlaylist(id) => {
+            let all = crate::smart::all_smart_playlists(&preferences.smart_playlists);
+            if let Some(sp) = all.iter().find(|p| p.id == *id) {
+                let mut selected: Vec<_> = songs
+                    .iter()
+                    .filter(|s| crate::smart::matches_query(s, &sp.query) && s.matches(query))
+                    .cloned()
+                    .collect();
+                sort_songs(&mut selected, preferences.sort, preferences.descending);
+                rows = selected
+                    .into_iter()
+                    .map(|song| Row::Song {
+                        song: Arc::new(song),
+                        entry: None,
+                        queue_index: None,
+                    })
+                    .collect();
+            }
+        }
         Page::Search => {
             if q.is_empty() {
                 return rows;
@@ -302,15 +325,14 @@ pub fn build_rows(
                         *cover = s.cover.clone();
                     }
                 }
-                if s.artist.to_lowercase().contains(&q) {
-                    let cover = artists.entry(s.artist.clone()).or_insert_with(|| {
-                        snapshot
-                            .artwork
-                            .get(&format!("artist:{}", s.artist))
-                            .cloned()
-                    });
-                    if cover.is_none() {
-                        *cover = s.cover.clone();
+                for artist in s.split_artists() {
+                    if artist.to_lowercase().contains(&q) {
+                        let cover = artists.entry(artist.clone()).or_insert_with(|| {
+                            snapshot.artwork.get(&format!("artist:{artist}")).cloned()
+                        });
+                        if cover.is_none() {
+                            *cover = s.cover.clone();
+                        }
                     }
                 }
             }
@@ -330,7 +352,11 @@ pub fn build_rows(
                     page: Page::Album(album, artist),
                 });
             }
-            let mut selected: Vec<_> = songs.iter().filter(|s| s.matches(query)).cloned().collect();
+            let mut selected: Vec<_> = songs
+                .iter()
+                .filter(|s| crate::smart::matches_query(s, query))
+                .cloned()
+                .collect();
             selected.sort_by_cached_key(|s| (search_rank(s, query), s.title.to_lowercase()));
             rows.extend(selected.into_iter().map(|song| Row::Song {
                 song: Arc::new(song),
@@ -368,6 +394,7 @@ pub fn build_rows(
         | Page::Settings
         | Page::Lyrics
         | Page::Metadata(_)
+        | Page::BatchMetadata(_)
         | Page::LyricsEditor(_) => {}
         page => {
             let mut selected: Vec<_> = songs
@@ -378,9 +405,14 @@ pub fn build_rows(
                     Page::MostPlayed => s.play_count > 0,
                     Page::RecentlyPlayed => s.last_played.is_some(),
                     Page::Album(album, artist) => s.album == *album && s.album_artist == *artist,
-                    Page::Artist(artist) => s.artist == *artist,
+                    Page::Artist(artist) => s
+                        .split_artists()
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(artist)),
                     Page::Genre(genre) => {
-                        s.genre == *genre || (genre == "Unknown genre" && s.genre.is_empty())
+                        let genres = s.split_genres();
+                        (genre == "Unknown genre" && genres.is_empty())
+                            || genres.iter().any(|g| g.eq_ignore_ascii_case(genre))
                     }
                     _ => true,
                 })
@@ -523,7 +555,11 @@ pub fn artist_albums(snapshot: &Snapshot, artist: &str) -> Vec<BrowseRow> {
     let albums: HashSet<_> = snapshot
         .songs
         .iter()
-        .filter(|song| song.artist == artist)
+        .filter(|song| {
+            crate::model::split_multi_value(&song.artist)
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(artist))
+        })
         .map(|song| (&song.album, &song.album_artist))
         .collect();
     album_rows(

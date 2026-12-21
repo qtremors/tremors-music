@@ -1,5 +1,12 @@
 # Tremors Music Changelog
 
+## [0.1.5] - 2026-12-21
+
+- Added offline EBU R128 (`-18 LUFS`) + 4× true-peak track and album ReplayGain scanning and atomic tag writing (`ebur128` + `lofty`) via `LibraryCommand::ScanReplayGain` with live progress events.
+- Added built-in and custom offline Smart Mixes (`Hi-Res Audio`, `Lossless Archive`, `Unplayed`, `Needs ReplayGain`) and structured audiophile query DSL evaluation (`hires:`, `lossless:`, `dsd:`, `cue:`, `format:`, `rate>=`, `bits>=`, `rg:missing`, `year>=`) across browsing and search.
+- Added multi-value artist and genre library indexing, batch metadata patching (`BatchMetadataPatch` / `apply_batch_patch`) preserving untouched tags and track numbers, and end-to-end audiophile integration tests.
+- Built the 64-bit DSP & Equalizer studio panel featuring a live 24-bar biquad frequency response curve, 10-band Graphic EQ + Harman preset, Parametric EQ band editor, AutoEQ `.txt` import, BS2B crossfeed selector, soft-knee limiter toggle, and Refined Dark Studio / Pure OLED / Crisp Light surface palette tokens.
+
 ## [0.1.4] - 2026-12-21
 
 - Replaced `rodio` with a pure-Rust universal audio decoding and output pipeline (`symphonia` 0.6, `symphonia-opus`, `symphonia-codec-wavpack`, `ape-decoder`, `rubato`, `cpal`, and Windows `wasapi`) supporting FLAC, ALAC, WAV, AIFF/AIFC, CAF, WavPack, Monkey's Audio (`.ape`), DSD (`.dsf`/`.dff`), Opus, Ogg Vorbis, MP1/MP2/MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets.

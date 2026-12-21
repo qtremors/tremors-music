@@ -196,6 +196,14 @@ impl MusicApp {
                 .to_string_lossy()
                 .into_owned(),
             Page::Folders => "Music folders".into(),
+            Page::BatchMetadata(ids) => format!("Batch edit {} tracks", ids.len()),
+            Page::SmartPlaylist(id) => {
+                tremors_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
+                    .into_iter()
+                    .find(|p| p.id == *id)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "Smart mix".into())
+            }
         }
     }
 }

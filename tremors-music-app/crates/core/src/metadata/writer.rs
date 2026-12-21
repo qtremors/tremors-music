@@ -245,3 +245,85 @@ pub fn save(document: &MetadataDocument) -> Result<()> {
     temporary.persist(path).map_err(|e| e.error).context("Cannot replace the music file. Stop playback and check folder permissions; original file was kept")?;
     Ok(())
 }
+
+/// Apply shared tag edits to a single local audio file without touching unedited fields or track numbers.
+pub fn apply_batch_patch(
+    path: &std::path::Path,
+    patch: &BatchMetadataPatch,
+    covers: &std::path::Path,
+) -> Result<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        !std::fs::symlink_metadata(path)?.file_type().is_symlink(),
+        "Symbolic links are not edited in place"
+    );
+    ensure!(
+        !std::fs::metadata(path)?.permissions().readonly(),
+        "The music file is read-only"
+    );
+    let file = lofty::read_from_path(path)?;
+    let mut tag = editing_tag(&file);
+    let tag_type = tag.tag_type();
+
+    let updates: [(ItemKey, Option<&String>, bool); 8] = [
+        (ItemKey::TrackArtist, patch.artist.as_ref(), false),
+        (ItemKey::AlbumTitle, patch.album.as_ref(), false),
+        (ItemKey::AlbumArtist, patch.album_artist.as_ref(), false),
+        (ItemKey::Genre, patch.genre.as_ref(), false),
+        (ItemKey::Composer, patch.composer.as_ref(), false),
+        (ItemKey::RecordingDate, patch.year.as_ref(), false),
+        (ItemKey::DiscNumber, patch.disc.as_ref(), true),
+        (ItemKey::DiscTotal, patch.disc_total.as_ref(), true),
+    ];
+    for (key, value, numeric) in updates {
+        let Some(raw) = value else { continue };
+        ensure!(!raw.contains('\0'), "Tag contains a null character");
+        let val = if numeric { raw.trim() } else { raw.as_str() };
+        if numeric && !val.is_empty() {
+            val.parse::<u32>()
+                .with_context(|| format!("{} must be a whole number", label(key)))?;
+        }
+        tag.remove_key(key);
+        if !val.is_empty() && key.map_key(tag_type).is_some() {
+            tag.insert_text(key, val.to_owned());
+        }
+    }
+
+    if let Some(cover_path) = &patch.cover_path {
+        let artwork = super::load_artwork(cover_path, covers)?;
+        let mut picture = artwork.picture;
+        if tag_type == TagType::Mp4Ilst {
+            picture.set_pic_type(PictureType::Other);
+            picture.set_description(None);
+        }
+        while tag.picture_count() > 0 {
+            tag.remove_picture(0);
+        }
+        tag.push_picture(picture);
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut source = std::fs::File::open(path).context("Cannot open music file for editing")?;
+        std::io::copy(&mut source, temporary.as_file_mut())
+            .context("Cannot create a working copy of the music file")?;
+        if let Ok(meta) = source.metadata() {
+            let _ = temporary.as_file().set_permissions(meta.permissions());
+        }
+    }
+    temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+    tag.save_to(temporary.as_file_mut(), WriteOptions::default())
+        .context("Batch metadata could not be written; original file was kept")?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(path)
+        .map_err(|e| e.error)
+        .context("Cannot replace music file; original file was kept")?;
+    Ok(())
+}

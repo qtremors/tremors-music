@@ -28,6 +28,7 @@ symphonia-opus = "0.1.3"
 symphonia-codec-wavpack = "0.1.1"
 ape-decoder = "0.3.2"
 rubato = "5.1.1"
+ebur128 = { version = "0.1.11", default-features = false, features = ["precision-true-peak"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 cpal = "0.17.3"

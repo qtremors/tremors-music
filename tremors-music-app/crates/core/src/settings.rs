@@ -43,6 +43,11 @@ pub struct Preferences {
     pub gapless: bool,
     pub playback_speed: f32,
     pub audio_effects: crate::playback::effects::Effects,
+    pub output_device: Option<String>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub output_mode: crate::playback::output::OutputMode,
+    pub resampler_quality: crate::playback::resampler::ResamplerQuality,
+    pub smart_playlists: Vec<crate::smart::SmartPlaylist>,
     pub lyric_offsets: std::collections::BTreeMap<PathBuf, i32>,
     pub sort: SongSort,
     pub descending: bool,
@@ -102,6 +107,11 @@ impl Default for Preferences {
             gapless: true,
             playback_speed: 1.,
             audio_effects: Default::default(),
+            output_device: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            output_mode: crate::playback::output::OutputMode::Shared,
+            resampler_quality: crate::playback::resampler::ResamplerQuality::High,
+            smart_playlists: Vec::new(),
             lyric_offsets: Default::default(),
             sort: SongSort::Title,
             descending: false,

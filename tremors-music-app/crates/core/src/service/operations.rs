@@ -31,6 +31,7 @@ pub(super) fn execute(
             | Command::SaveLyrics(_)
             | Command::ReadMetadata(_)
             | Command::SaveMetadata(..)
+            | Command::ApplyBatchMetadata(..)
             | Command::LoadPicture(..)
             | Command::SetArtwork(..)
             | Command::ImportPlaylist(_)
@@ -142,6 +143,62 @@ pub(super) fn execute(
                 )?)),
                 mutates_library: true,
                 modified_music_files: true,
+            })
+        }
+        Command::ApplyBatchMetadata(song_ids, patch, release) => {
+            if let Some(release) = release {
+                release
+                    .recv_timeout(Duration::from_secs(3))
+                    .context("Playback could not release the file. Try saving again.")?;
+            }
+            let mut updated = 0usize;
+            let mut warnings = Vec::new();
+            for &id in song_ids {
+                let Some(song) = library.get_song(id)? else {
+                    continue;
+                };
+                if song.is_cue_track() {
+                    if warnings.len() < 20 {
+                        warnings.push(format!(
+                            "{}: CUE tracks are edited via their .cue sheet",
+                            song.title
+                        ));
+                    }
+                    continue;
+                }
+                match metadata::apply_batch_patch(&song.path, patch, &paths.covers) {
+                    Ok(()) => {
+                        if let Ok(fresh) = scanner::read_song(&song.path, &paths.covers)
+                            && let Some(parent) =
+                                fresh.path.parent().map(std::path::Path::to_path_buf)
+                        {
+                            let _ =
+                                library.apply_scan(&parent, &[fresh], &Default::default(), false);
+                        }
+                        updated += 1;
+                    }
+                    Err(e) => {
+                        if warnings.len() < 20 {
+                            warnings.push(format!("{}: {e:#}", song.path.display()));
+                        }
+                    }
+                }
+            }
+            Ok(Outcome {
+                event: Event::OperationFinished {
+                    message: format!(
+                        "Updated metadata on {updated} track{}{}",
+                        if updated == 1 { "" } else { "s" },
+                        if warnings.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({} warnings)", warnings.len())
+                        }
+                    ),
+                    warnings,
+                },
+                mutates_library: updated > 0,
+                modified_music_files: updated > 0,
             })
         }
         Command::LoadPicture(id, path) => Ok(Outcome {

@@ -11,8 +11,25 @@ use std::{
 };
 use tremors_core::model::Song;
 
+#[cfg(target_os = "linux")]
+fn linux_session_bus_available() -> bool {
+    if let Ok(addr) = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+        && !addr.trim().is_empty()
+    {
+        return true;
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(|dir| std::path::PathBuf::from(dir).join("bus"))
+        .is_some_and(|socket| socket.as_os_str().len() < 104 && std::fs::metadata(&socket).is_ok())
+}
+
 pub fn open(window: &Window) -> (Option<MediaControls>, Receiver<MediaControlEvent>) {
     let (tx, rx) = mpsc::channel();
+    #[cfg(target_os = "linux")]
+    if !linux_session_bus_available() {
+        log::info!("Desktop media controls skipped: no D-Bus session bus available");
+        return (None, rx);
+    }
     #[cfg(windows)]
     let hwnd = {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};

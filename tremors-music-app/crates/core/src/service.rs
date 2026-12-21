@@ -38,6 +38,15 @@ pub enum LibraryCommand {
     ReadLyrics(i64),
     SaveLyrics(crate::lyrics::file::Document),
     SaveMetadata(Box<crate::metadata::MetadataDocument>, Option<Receiver<()>>),
+    ApplyBatchMetadata(
+        Vec<i64>,
+        crate::metadata::BatchMetadataPatch,
+        Option<Receiver<()>>,
+    ),
+    ScanReplayGain {
+        song_ids: Vec<i64>,
+        album_mode: bool,
+    },
     LoadPicture(i64, PathBuf),
     SetArtwork(String, Option<PathBuf>),
     ImportPlaylist(PathBuf),
@@ -76,6 +85,11 @@ pub enum LibraryEvent {
     ScanFinished {
         message: String,
         warnings: Vec<String>,
+    },
+    ReplayGainProgress {
+        done: usize,
+        total: usize,
+        current: String,
     },
     LyricsLoaded(crate::lyrics::file::Document),
     LyricsSaved(crate::lyrics::file::Document),
@@ -259,6 +273,7 @@ fn worker(
 
     let mut watched: HashMap<PathBuf, DirIdentity> = HashMap::new();
     let mut retry_backoff: HashMap<PathBuf, WatchBackoff> = HashMap::new();
+    let mut stale_reappear: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut config_dirty = true;
     let mut cached_roots: Vec<PathBuf> = Vec::new();
     let mut cached_watch_enabled = true;
@@ -274,6 +289,7 @@ fn worker(
                         *guard = excluded;
                     }
                     retry_backoff.retain(|root, _| cached_roots.contains(root));
+                    stale_reappear.retain(|root| cached_roots.contains(root));
                     config_dirty = false;
                 }
                 Err(e) => {
@@ -291,21 +307,24 @@ fn worker(
             };
             // Drop stale registrations when a root is removed, disappears, or is recreated
             // with a different directory identity (CORE-002).
-            let stale: Vec<PathBuf> = watched
+            let stale: Vec<(PathBuf, bool)> = watched
                 .iter()
                 .filter_map(|(root, saved_id)| {
                     if !wanted.contains(root) {
-                        return Some(root.clone());
+                        return Some((root.clone(), false));
                     }
                     match dir_identity(root) {
                         Some(current_id) if current_id == *saved_id => None,
-                        _ => Some(root.clone()),
+                        _ => Some((root.clone(), true)),
                     }
                 })
                 .collect();
-            for root in stale {
+            for (root, still_wanted) in stale {
                 let _ = watcher.unwatch(&root);
                 watched.remove(&root);
+                if still_wanted {
+                    stale_reappear.insert(root);
+                }
             }
             let now = Instant::now();
             for root in wanted {
@@ -322,9 +341,10 @@ fn worker(
                     match watcher.watch(&root, RecursiveMode::Recursive) {
                         Ok(()) => {
                             watched.insert(root.clone(), id);
-                            retry_backoff.remove(&root);
-                            // Trigger a debounced scan when a previously missing/recreated root returns.
-                            if last_scan > 0 {
+                            let recovered = retry_backoff.remove(&root).is_some()
+                                || stale_reappear.remove(&root);
+                            // Trigger a debounced scan only when a previously missing/recreated root returns.
+                            if recovered && last_scan > 0 {
                                 dirty.store(elapsed_ms().max(1), Ordering::Relaxed);
                             }
                         }
@@ -462,10 +482,124 @@ fn worker(
                 | LibraryCommand::SaveLyrics(_)
                 | LibraryCommand::ReadMetadata(_)
                 | LibraryCommand::SaveMetadata(..)
+                | LibraryCommand::ApplyBatchMetadata(..)
                 | LibraryCommand::LoadPicture(..)
                 | LibraryCommand::SetArtwork(..)
                 | LibraryCommand::ImportPlaylist(_)
                 | LibraryCommand::ExportPlaylist(..) => unreachable!(),
+                LibraryCommand::ScanReplayGain {
+                    song_ids,
+                    album_mode,
+                } => {
+                    let snapshot = library.full_snapshot()?;
+                    let targets: Vec<crate::model::Song> = if song_ids.is_empty() {
+                        snapshot
+                            .songs
+                            .into_iter()
+                            .filter(|s| !s.is_cue_track())
+                            .collect()
+                    } else {
+                        let wanted: std::collections::HashSet<i64> = song_ids.into_iter().collect();
+                        snapshot
+                            .songs
+                            .into_iter()
+                            .filter(|s| wanted.contains(&s.id) && !s.is_cue_track())
+                            .collect()
+                    };
+                    let total = targets.len();
+                    let mut groups: std::collections::BTreeMap<(String, String), Vec<PathBuf>> =
+                        std::collections::BTreeMap::new();
+                    if album_mode {
+                        for s in &targets {
+                            groups
+                                .entry((s.album.clone(), s.album_artist.clone()))
+                                .or_default()
+                                .push(s.path.clone());
+                        }
+                    } else {
+                        for (i, s) in targets.iter().enumerate() {
+                            groups.insert((format!("{i}"), s.title.clone()), vec![s.path.clone()]);
+                        }
+                    }
+                    let mut done = 0usize;
+                    let mut updated = 0usize;
+                    let mut warnings = Vec::new();
+                    for (_, group_paths) in groups {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let current_label = group_paths
+                            .first()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let _ = tx.send(LibraryEvent::ReplayGainProgress {
+                            done,
+                            total,
+                            current: current_label,
+                        });
+                        match crate::playback::replaygain::scan_group(&group_paths, cancel) {
+                            Ok(results) => {
+                                for r in results {
+                                    done += 1;
+                                    match crate::playback::replaygain::write_replaygain_tags(&r) {
+                                        Ok(()) => {
+                                            if let Ok(song) =
+                                                scanner::read_song(&r.path, &paths.covers)
+                                                && let Some(parent) =
+                                                    song.path.parent().map(Path::to_path_buf)
+                                            {
+                                                let _ = library.apply_scan(
+                                                    &parent,
+                                                    &[song],
+                                                    &Default::default(),
+                                                    false,
+                                                );
+                                            }
+                                            updated += 1;
+                                        }
+                                        Err(e) => {
+                                            if warnings.len() < 20 {
+                                                warnings
+                                                    .push(format!("{}: {e:#}", r.path.display()));
+                                            }
+                                        }
+                                    }
+                                    let _ = tx.send(LibraryEvent::ReplayGainProgress {
+                                        done,
+                                        total,
+                                        current: r
+                                            .path
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned(),
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                done += group_paths.len();
+                                if warnings.len() < 20 {
+                                    warnings.push(format!("{e:#}"));
+                                }
+                            }
+                        }
+                    }
+                    suppress_until.store(elapsed_ms().saturating_add(1500), Ordering::Relaxed);
+                    dirty.store(0, Ordering::Relaxed);
+                    tx.send(LibraryEvent::OperationFinished {
+                        message: format!(
+                            "ReplayGain scanned: {updated} track{} updated{}",
+                            if updated == 1 { "" } else { "s" },
+                            if warnings.is_empty() {
+                                String::new()
+                            } else {
+                                format!(", {} warnings", warnings.len())
+                            }
+                        ),
+                        warnings,
+                    })?;
+                }
                 LibraryCommand::Refresh => {}
                 LibraryCommand::Session(_)
                 | LibraryCommand::AddFolderAndScan(_)

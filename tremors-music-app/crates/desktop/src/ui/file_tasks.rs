@@ -12,6 +12,7 @@ pub(super) enum FileTask {
     Artwork(String),
     MetadataPicture(i64),
     ExcludeFolder,
+    ImportAutoEq,
 }
 impl MusicApp {
     pub(in crate::ui) fn pick_file(&mut self, task: FileTask) {
@@ -41,6 +42,9 @@ impl MusicApp {
                     .add_filter("Artwork", &["jpg", "jpeg", "png", "webp"])
                     .pick_file(),
                 FileTask::ExcludeFolder => dialog.pick_folder(),
+                FileTask::ImportAutoEq => dialog
+                    .add_filter("AutoEQ / Equalizer APO", &["txt"])
+                    .pick_file(),
             };
             let _ = sender.send((task, path));
         });
@@ -99,6 +103,34 @@ impl MusicApp {
                         self.persist_modes();
                     }
                 }
+                FileTask::ImportAutoEq => match std::fs::read_to_string(&path) {
+                    Ok(content) => {
+                        match tremors_core::playback::effects::parse_autoeq_txt(&content) {
+                            Ok((preamp, bands)) => {
+                                let name = path
+                                    .file_stem()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "AutoEQ".into());
+                                self.preferences.audio_effects.enabled = true;
+                                self.preferences.audio_effects.mode =
+                                    tremors_core::playback::effects::EqMode::Parametric;
+                                self.preferences.audio_effects.preamp_db = preamp;
+                                self.preferences.audio_effects.parametric = bands;
+                                self.preferences.audio_effects.parametric_profile = name.clone();
+                                self.send_audio(AudioCommand::Effects(
+                                    self.preferences.audio_effects.clone(),
+                                ));
+                                self.persist_modes();
+                                self.status = format!(
+                                    "Imported AutoEQ profile \"{name}\" ({} filters, {preamp:+.1} dB preamp).",
+                                    self.preferences.audio_effects.parametric.len()
+                                );
+                            }
+                            Err(err) => self.status = err,
+                        }
+                    }
+                    Err(err) => self.status = format!("Cannot read preset file: {err}"),
+                },
             }
         }
         changed
