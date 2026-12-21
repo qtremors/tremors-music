@@ -236,16 +236,14 @@ fn cancellation_does_not_return_a_completed_scan() {
 
 #[test]
 fn wav_decoding_and_seeking_use_the_actual_playback_decoder() {
-    use rodio::Source;
+    use tremors_core::playback::decoder::UniversalDecoder;
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("audio.wav");
     wav(&path);
-    let mut source = rodio::Decoder::try_from(std::fs::File::open(path).unwrap()).unwrap();
+    let mut source = UniversalDecoder::open(&path).unwrap();
     assert_eq!(source.total_duration().unwrap().as_secs(), 1);
     assert!(source.next().unwrap() > 0.);
-    source
-        .try_seek(std::time::Duration::from_millis(500))
-        .unwrap();
+    source.seek(std::time::Duration::from_millis(500)).unwrap();
     assert!(source.count() > 0);
 }
 

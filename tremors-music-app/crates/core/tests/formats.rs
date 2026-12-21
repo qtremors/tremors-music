@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
-use rodio::Source;
 use std::path::Path;
-use tremors_core::scanner;
+use tremors_core::{playback::decoder::UniversalDecoder, scanner};
 
 #[test]
 fn common_formats_decode_seek_and_scan_with_the_production_libraries() {
@@ -19,12 +18,12 @@ fn common_formats_decode_seek_and_scan_with_the_production_libraries() {
         "tone.aac",
     ] {
         let path = root.join(name);
-        let mut decoder = rodio::Decoder::try_from(std::fs::File::open(&path).unwrap())
-            .unwrap_or_else(|e| panic!("{name} decoder: {e}"));
+        let mut decoder =
+            UniversalDecoder::open(&path).unwrap_or_else(|e| panic!("{name} decoder: {e:#}"));
         assert!(decoder.next().is_some(), "{name}");
         decoder
-            .try_seek(std::time::Duration::from_millis(100))
-            .unwrap_or_else(|e| panic!("{name} seek: {e}"));
+            .seek(std::time::Duration::from_millis(100))
+            .unwrap_or_else(|e| panic!("{name} seek: {e:#}"));
         assert!(
             decoder.take(512).any(|s| s.abs() > 0.001),
             "{name} must decode actual audio after seeking"

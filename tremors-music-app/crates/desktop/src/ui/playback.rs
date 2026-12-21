@@ -58,16 +58,26 @@ impl MusicApp {
             self.loaded = false;
             self.ended = false;
             self.seeking = false;
+            let (gain, replay_gain_db) = tremors_core::playback::replay_gain_info(
+                &song.details,
+                self.preferences.replay_gain,
+                self.preferences.album_replay_gain,
+            );
             self.send_audio(AudioCommand::Load {
                 song_id: song.id,
-                path: song.path,
+                path: song.audio_path().to_path_buf(),
                 generation: self.generation,
                 start: Duration::try_from_secs_f64(self.position).unwrap_or_default(),
-                gain: tremors_core::playback::replay_gain(
-                    &song.details,
-                    self.preferences.replay_gain,
-                    self.preferences.album_replay_gain,
-                ),
+                gain,
+                replay_gain_db,
+                segment_start: Duration::try_from_secs_f64(
+                    song.details.cue_start_secs.unwrap_or(0.),
+                )
+                .unwrap_or_default(),
+                segment_end: song
+                    .details
+                    .cue_end_secs
+                    .and_then(|s| Duration::try_from_secs_f64(s).ok()),
             });
             self.cache_lyrics();
             self.persist_queue();
@@ -85,15 +95,27 @@ impl MusicApp {
             && self.sleep_timer.is_none())
         .then(|| self.queue.peek_next(true))
         .flatten()
-        .map(|song| audio::NextTrack {
-            song_id: song.id,
-            path: song.path.clone(),
-            gain: audio::replay_gain(
+        .map(|song| {
+            let (gain, replay_gain_db) = audio::replay_gain_info(
                 &song.details,
                 self.preferences.replay_gain,
                 self.preferences.album_replay_gain,
-            ),
-            token: 0,
+            );
+            audio::NextTrack {
+                song_id: song.id,
+                path: song.audio_path().to_path_buf(),
+                gain,
+                replay_gain_db,
+                segment_start: Duration::try_from_secs_f64(
+                    song.details.cue_start_secs.unwrap_or(0.),
+                )
+                .unwrap_or_default(),
+                segment_end: song
+                    .details
+                    .cue_end_secs
+                    .and_then(|s| Duration::try_from_secs_f64(s).ok()),
+                token: 0,
+            }
         });
         if next.as_ref().map(|n| (&n.path, n.song_id, n.gain))
             == self

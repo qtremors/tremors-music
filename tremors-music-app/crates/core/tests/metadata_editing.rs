@@ -17,7 +17,7 @@ fn fixture(name: &str, root: &Path) -> PathBuf {
     path
 }
 fn samples(path: &Path) -> Vec<f32> {
-    rodio::Decoder::try_from(std::fs::File::open(path).unwrap())
+    tremors_core::playback::decoder::UniversalDecoder::open(path)
         .unwrap()
         .collect()
 }

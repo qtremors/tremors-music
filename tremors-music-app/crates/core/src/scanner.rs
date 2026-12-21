@@ -15,7 +15,10 @@ use std::{
 };
 use walkdir::WalkDir;
 
-pub const EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "mp4", "aac", "alac"];
+pub const EXTENSIONS: &[&str] = &[
+    "mp3", "mp2", "mp1", "mpa", "flac", "wav", "aif", "aiff", "aifc", "caf", "ogg", "oga", "opus",
+    "m4a", "m4b", "mp4", "aac", "alac", "mka", "webm", "wv", "ape", "dsf", "dff", "cue",
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanProgress {
@@ -90,6 +93,9 @@ pub fn scan_cached_filtered(
     };
     let mut status = ScanProgress::default();
     let mut dir_art_cache: HashMap<PathBuf, u64> = HashMap::new();
+    let mut regular_files = Vec::new();
+    let mut cue_files = Vec::new();
+
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -113,6 +119,65 @@ pub fn scan_cached_filtered(
             continue;
         }
         let path = entry.path().to_path_buf();
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cue"))
+        {
+            cue_files.push(path);
+        } else {
+            regular_files.push(path);
+        }
+    }
+
+    // Parse CUE sheets first so single-file monolithic backing albums are represented by their CUE tracks.
+    let mut cue_backed_files: HashSet<PathBuf> = HashSet::new();
+    for cue_path in cue_files {
+        if cancel.load(Ordering::Relaxed) {
+            result.cancelled = true;
+            break;
+        }
+        match read_cue_songs(&cue_path, covers, &existing, &mut dir_art_cache) {
+            Ok((tracks, backing_files, skipped_count)) => {
+                for backing in backing_files {
+                    let canon = dunce::canonicalize(&backing).unwrap_or(backing);
+                    cue_backed_files.insert(canon);
+                }
+                status.discovered += tracks.len() + skipped_count;
+                status.skipped += skipped_count;
+                for song in tracks {
+                    result.seen.insert(song.path.clone());
+                    status.current = song.title.clone();
+                    if !existing.contains_key(song.path.as_path())
+                        || song.details.modified_ns
+                            != existing
+                                .get(song.path.as_path())
+                                .map_or(0, |e| e.details.modified_ns)
+                    {
+                        result.songs.push(song);
+                        status.imported += 1;
+                    }
+                }
+            }
+            Err(e) => {
+                if result.warnings.len() < 20 {
+                    result
+                        .warnings
+                        .push(format!("{}: {e:#}", cue_path.display()));
+                }
+            }
+        }
+    }
+
+    for path in regular_files {
+        if cancel.load(Ordering::Relaxed) {
+            result.cancelled = true;
+            break;
+        }
+        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if cue_backed_files.contains(&canon) {
+            continue;
+        }
         result.seen.insert(path.clone());
         status.discovered += 1;
         status.current = path
@@ -163,14 +228,190 @@ pub fn scan_cached_filtered(
     Ok(result)
 }
 
+fn read_cue_songs(
+    cue_path: &Path,
+    covers: &Path,
+    existing: &HashMap<&Path, &Song>,
+    dir_art_cache: &mut HashMap<PathBuf, u64>,
+) -> Result<(Vec<Song>, Vec<PathBuf>, usize)> {
+    let sheet = crate::cue::parse_cue_file(cue_path)?;
+    let (cue_size, cue_mod, _) = fingerprint(cue_path);
+    let art_stamp = cue_path
+        .parent()
+        .map(|dir| {
+            *dir_art_cache
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| folder_art_stamp_in(dir))
+        })
+        .unwrap_or(0);
+
+    let mut backing_files = Vec::new();
+    let mut backing_props = HashMap::new();
+    let mut backing_covers = HashMap::new();
+    for track in &sheet.tracks {
+        if !backing_props.contains_key(&track.audio_file) {
+            backing_files.push(track.audio_file.clone());
+            let info = crate::playback::decoder::probe_audio_info(&track.audio_file)?;
+            let cover = extract_cover_for_audio(&track.audio_file, covers);
+            backing_props.insert(track.audio_file.clone(), info);
+            backing_covers.insert(track.audio_file.clone(), cover);
+        }
+    }
+
+    let mut songs = Vec::with_capacity(sheet.tracks.len());
+    let mut skipped = 0usize;
+    for track in &sheet.tracks {
+        let vpath = crate::cue::virtual_track_path(cue_path, track.number);
+        let (_, audio_mod, _) = fingerprint(&track.audio_file);
+        let combined_mod = cue_mod ^ audio_mod.rotate_left(7);
+        if existing.get(vpath.as_path()).is_some_and(|s| {
+            s.details.file_size == cue_size
+                && combined_mod > 0
+                && s.details.modified_ns == combined_mod
+                && s.details.folder_art_stamp == art_stamp
+                && s.cover.as_ref().is_none_or(|p| is_valid_cached_cover(p))
+        }) {
+            skipped += 1;
+            songs.push((*existing.get(vpath.as_path()).unwrap()).clone());
+            continue;
+        }
+        let info = &backing_props[&track.audio_file];
+        let total_file_dur = info.duration_secs.unwrap_or(0.0);
+        let duration = match track.end_secs {
+            Some(end) => (end - track.start_secs).max(0.0),
+            None => (total_file_dur - track.start_secs).max(0.0),
+        };
+        let mut tags = std::collections::BTreeMap::new();
+        if let Some(isrc) = &track.isrc {
+            tags.insert("ISRC".into(), isrc.clone());
+        }
+        if !track.composer.is_empty() {
+            tags.insert("Composer".into(), track.composer.clone());
+        }
+        if let Some(ag) = &sheet.replaygain_album_gain {
+            tags.insert("ReplayGain album".into(), ag.clone());
+        }
+        if let Some(ap) = &sheet.replaygain_album_peak {
+            tags.insert("ReplayGain album peak".into(), ap.clone());
+        }
+        let details = TrackDetails {
+            file_size: cue_size,
+            modified_ns: combined_mod,
+            sidecar_modified_ns: 0,
+            folder_art_stamp: art_stamp,
+            bitrate: info.bitrate_kbps,
+            sample_rate: Some(info.sample_rate),
+            channels: Some(info.channels as u8),
+            bit_depth: info.bit_depth,
+            format: format!("{} · CUE", info.codec),
+            lyrics: String::new(),
+            tags,
+            composer: track.composer.clone(),
+            label: String::new(),
+            catalog_number: sheet.catalog.clone().unwrap_or_default(),
+            is_dsd: info.is_dsd,
+            dsd_rate: info.dsd_rate,
+            cue_audio_path: Some(track.audio_file.clone()),
+            cue_start_secs: Some(track.start_secs),
+            cue_end_secs: track.end_secs,
+        };
+        songs.push(Song {
+            path: vpath,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: sheet.album.clone(),
+            album_artist: sheet.album_artist.clone(),
+            genre: sheet.genre.clone(),
+            year: sheet.year,
+            track: Some(track.number),
+            disc: sheet.disc,
+            duration,
+            cover: backing_covers.get(&track.audio_file).cloned().flatten(),
+            details,
+            ..Song::default()
+        });
+    }
+    Ok((songs, backing_files, skipped))
+}
+
+fn extract_cover_for_audio(path: &Path, covers: &Path) -> Option<PathBuf> {
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+        if let Some(cover) = tag
+            .and_then(|t| {
+                t.pictures()
+                    .iter()
+                    .find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront)
+                    .or_else(|| t.pictures().first())
+            })
+            .and_then(|pic| cache_cover(pic.data(), covers).ok())
+        {
+            return Some(cover);
+        }
+    }
+    folder_art(path)
+        .and_then(|art| read_bounded_art(&art))
+        .and_then(|bytes| cache_cover(&bytes, covers).ok())
+}
+
+fn join_tag_values(tag: &lofty::tag::Tag, key: lofty::tag::ItemKey) -> Option<String> {
+    let mut values = Vec::new();
+    for item in tag.get_items(key) {
+        if let Some(text) = item.value().text() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty()
+                && !values
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+            {
+                values.push(trimmed.to_owned());
+            }
+        }
+    }
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join("; "))
+    }
+}
+
 pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
-    let tagged = lofty::read_from_path(path).with_context(|| "Could not read audio metadata")?;
-    let props = tagged.properties();
-    let tag = (tagged.file_type() == lofty::file::FileType::Wav)
-        .then(|| tagged.tag(lofty::tag::TagType::Id3v2))
-        .flatten()
-        .or_else(|| tagged.primary_tag())
-        .or_else(|| tagged.first_tag());
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    // Handle DSD (.dsf / .dff) directly via our pure-Rust DSD parser + optional embedded ID3v2.
+    if matches!(ext.as_str(), "dsf" | "dff") {
+        return read_dsd_song(path, covers);
+    }
+
+    let tagged = lofty::read_from_path(path);
+    let tagged = match tagged {
+        Ok(t) => Some(t),
+        Err(err) => {
+            // Fall back to universal decoder probe for containers Lofty doesn't index (MKA/WebM/CAF/etc.).
+            if matches!(
+                ext.as_str(),
+                "mka" | "webm" | "caf" | "mp1" | "mp2" | "mpa" | "m4b" | "aifc" | "oga"
+            ) {
+                None
+            } else {
+                return Err(err).with_context(|| "Could not read audio metadata");
+            }
+        }
+    };
+
+    let probed = crate::playback::decoder::probe_audio_info(path).ok();
+    let tag = tagged.as_ref().and_then(|tf| {
+        (tf.file_type() == lofty::file::FileType::Wav)
+            .then(|| tf.tag(lofty::tag::TagType::Id3v2))
+            .flatten()
+            .or_else(|| tf.primary_tag())
+            .or_else(|| tf.first_tag())
+    });
+
     let title = tag
         .and_then(|t| t.title())
         .map(|s| s.into_owned())
@@ -182,9 +423,12 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
                 .into_owned()
         });
     let artist = tag
-        .and_then(|t| t.artist())
-        .map(|s| s.into_owned())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|t| join_tag_values(t, lofty::tag::ItemKey::TrackArtist))
+        .or_else(|| {
+            tag.and_then(|t| t.artist())
+                .map(|s| s.into_owned())
+                .filter(|s| !s.trim().is_empty())
+        })
         .unwrap_or_else(|| "Unknown Artist".into());
     let album = tag
         .and_then(|t| t.album())
@@ -192,10 +436,24 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Unknown Album".into());
     let album_artist = tag
-        .and_then(|t| t.get_string(lofty::tag::ItemKey::AlbumArtist))
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&artist)
+        .and_then(|t| join_tag_values(t, lofty::tag::ItemKey::AlbumArtist))
+        .unwrap_or_else(|| artist.clone());
+    let genre = tag
+        .and_then(|t| join_tag_values(t, lofty::tag::ItemKey::Genre))
+        .or_else(|| tag.and_then(|t| t.genre()).map(|s| s.into_owned()))
+        .unwrap_or_default();
+    let composer = tag
+        .and_then(|t| join_tag_values(t, lofty::tag::ItemKey::Composer))
+        .unwrap_or_default();
+    let label = tag
+        .and_then(|t| t.get_string(lofty::tag::ItemKey::Publisher))
+        .unwrap_or_default()
         .to_owned();
+    let catalog_number = tag
+        .and_then(|t| t.get_string(lofty::tag::ItemKey::CatalogNumber))
+        .unwrap_or_default()
+        .to_owned();
+
     let cover = tag
         .and_then(|t| {
             t.pictures()
@@ -209,18 +467,95 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
                 .and_then(|art| read_bounded_art(&art))
                 .and_then(|bytes| cache_cover(&bytes, covers).ok())
         });
+
+    let duration = tagged
+        .as_ref()
+        .map(|tf| tf.properties().duration().as_secs_f64())
+        .filter(|d| *d > 0.0)
+        .or_else(|| probed.as_ref().and_then(|p| p.duration_secs))
+        .unwrap_or(0.0);
+
+    let (file_size, modified_ns, sidecar_modified_ns) = fingerprint(path);
+    let embedded = tag
+        .and_then(|t| {
+            t.get_string(lofty::tag::ItemKey::Lyrics)
+                .or_else(|| t.get_string(lofty::tag::ItemKey::UnsyncLyrics))
+        })
+        .unwrap_or_default();
+    let synced = tag.and_then(embedded_synced_lyrics);
+    let lyrics = ["lrc", "LRC", "ttml", "TTML", "txt", "TXT"]
+        .into_iter()
+        .find_map(|extension| {
+            let sidecar = path.with_extension(extension);
+            std::fs::metadata(&sidecar)
+                .ok()
+                .filter(|m| m.is_file() && m.len() <= 2_000_000)
+                .and_then(|_| std::fs::read_to_string(&sidecar).ok())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| synced.unwrap_or_else(|| embedded.to_owned()));
+
+    let mut tags = std::collections::BTreeMap::new();
+    if let Some(tag) = tag {
+        for (name, key) in [
+            ("Composer", lofty::tag::ItemKey::Composer),
+            ("Conductor", lofty::tag::ItemKey::Conductor),
+            ("Lyricist", lofty::tag::ItemKey::Lyricist),
+            ("Publisher", lofty::tag::ItemKey::Publisher),
+            ("Catalog #", lofty::tag::ItemKey::CatalogNumber),
+            ("ISRC", lofty::tag::ItemKey::Isrc),
+            ("Comment", lofty::tag::ItemKey::Comment),
+            ("Language", lofty::tag::ItemKey::Language),
+            ("Mood", lofty::tag::ItemKey::Mood),
+            ("Key", lofty::tag::ItemKey::InitialKey),
+            ("BPM", lofty::tag::ItemKey::Bpm),
+            ("ReplayGain track", lofty::tag::ItemKey::ReplayGainTrackGain),
+            ("ReplayGain peak", lofty::tag::ItemKey::ReplayGainTrackPeak),
+            ("ReplayGain album", lofty::tag::ItemKey::ReplayGainAlbumGain),
+            (
+                "ReplayGain album peak",
+                lofty::tag::ItemKey::ReplayGainAlbumPeak,
+            ),
+        ] {
+            if let Some(value) = tag.get_string(key) {
+                tags.insert(name.into(), value.into());
+            }
+        }
+    }
+
+    let props = tagged.as_ref().map(|tf| tf.properties());
+    let bitrate = props
+        .and_then(|p| p.audio_bitrate())
+        .or_else(|| probed.as_ref().and_then(|p| p.bitrate_kbps));
+    let sample_rate = props
+        .and_then(|p| p.sample_rate())
+        .or_else(|| probed.as_ref().map(|p| p.sample_rate));
+    let channels = props
+        .and_then(|p| p.channels())
+        .or_else(|| probed.as_ref().map(|p| p.channels as u8));
+    let bit_depth = props
+        .and_then(|p| p.bit_depth())
+        .or_else(|| probed.as_ref().and_then(|p| p.bit_depth));
+    let format = probed
+        .as_ref()
+        .map(|p| p.codec.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            path.extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_uppercase()
+        });
+
     Ok(Song {
         path: path.to_path_buf(),
         title,
         artist,
         album,
         album_artist,
-        duration: props.duration().as_secs_f64(),
+        duration,
         cover,
-        genre: tag
-            .and_then(|t| t.genre())
-            .map(|s| s.into_owned())
-            .unwrap_or_default(),
+        genre,
         year: tag
             .and_then(|t| {
                 t.get_string(lofty::tag::ItemKey::RecordingDate)
@@ -234,67 +569,113 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
             .and_then(|s| s.parse().ok()),
         track: tag.and_then(|t| t.track()),
         disc: tag.and_then(|t| t.disk()),
-        details: {
-            let (file_size, modified_ns, sidecar_modified_ns) = fingerprint(path);
-            let embedded = tag
-                .and_then(|t| {
-                    t.get_string(lofty::tag::ItemKey::Lyrics)
-                        .or_else(|| t.get_string(lofty::tag::ItemKey::UnsyncLyrics))
-                })
-                .unwrap_or_default();
-            let synced = tag.and_then(embedded_synced_lyrics);
-            let lyrics = ["lrc", "LRC", "ttml", "TTML", "txt", "TXT"]
-                .into_iter()
-                .find_map(|extension| {
-                    let sidecar = path.with_extension(extension);
-                    std::fs::metadata(&sidecar)
-                        .ok()
-                        .filter(|m| m.is_file() && m.len() <= 2_000_000)
-                        .and_then(|_| std::fs::read_to_string(&sidecar).ok())
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .unwrap_or_else(|| synced.unwrap_or_else(|| embedded.to_owned()));
-            let mut tags = std::collections::BTreeMap::new();
-            if let Some(tag) = tag {
-                for (name, key) in [
-                    ("Composer", lofty::tag::ItemKey::Composer),
-                    ("Conductor", lofty::tag::ItemKey::Conductor),
-                    ("Lyricist", lofty::tag::ItemKey::Lyricist),
-                    ("Comment", lofty::tag::ItemKey::Comment),
-                    ("Language", lofty::tag::ItemKey::Language),
-                    ("Mood", lofty::tag::ItemKey::Mood),
-                    ("Key", lofty::tag::ItemKey::InitialKey),
-                    ("BPM", lofty::tag::ItemKey::Bpm),
-                    ("ReplayGain track", lofty::tag::ItemKey::ReplayGainTrackGain),
-                    ("ReplayGain peak", lofty::tag::ItemKey::ReplayGainTrackPeak),
-                    ("ReplayGain album", lofty::tag::ItemKey::ReplayGainAlbumGain),
-                    (
-                        "ReplayGain album peak",
-                        lofty::tag::ItemKey::ReplayGainAlbumPeak,
-                    ),
-                ] {
-                    if let Some(value) = tag.get_string(key) {
-                        tags.insert(name.into(), value.into());
-                    }
-                }
-            }
-            TrackDetails {
-                file_size,
-                modified_ns,
-                sidecar_modified_ns,
-                folder_art_stamp: folder_art_stamp(path),
-                bitrate: props.audio_bitrate(),
-                sample_rate: props.sample_rate(),
-                channels: props.channels(),
-                bit_depth: props.bit_depth(),
-                format: path
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase(),
-                lyrics,
-                tags,
-            }
+        details: TrackDetails {
+            file_size,
+            modified_ns,
+            sidecar_modified_ns,
+            folder_art_stamp: folder_art_stamp(path),
+            bitrate,
+            sample_rate,
+            channels,
+            bit_depth,
+            format,
+            lyrics,
+            tags,
+            composer,
+            label,
+            catalog_number,
+            is_dsd: false,
+            dsd_rate: None,
+            cue_audio_path: None,
+            cue_start_secs: None,
+            cue_end_secs: None,
+        },
+        ..Song::default()
+    })
+}
+
+fn read_dsd_song(path: &Path, covers: &Path) -> Result<Song> {
+    let info = crate::playback::dsd::probe_dsd(path)?;
+    let id3_tag = crate::playback::dsd::read_dsd_id3_bytes(path, &info).and_then(|bytes| {
+        let mut cursor = std::io::Cursor::new(bytes.as_slice());
+        ape_decoder::read_id3v2(&mut cursor).ok().flatten()
+    });
+    let tag = id3_tag.as_ref();
+    let title = tag
+        .and_then(|t| t.title())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| info.dff_title.clone())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
+    let artist = tag
+        .and_then(|t| t.artist())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| info.dff_artist.clone())
+        .unwrap_or_else(|| "Unknown Artist".into());
+    let album = tag
+        .and_then(|t| t.album())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Unknown Album".into());
+    let id3_frame_text = |id: &str| -> Option<String> {
+        let frame = tag?.frames.iter().find(|f| f.id == id)?;
+        if frame.data.is_empty() {
+            return None;
+        }
+        let text = match frame.data[0] {
+            0 | 3 => String::from_utf8_lossy(&frame.data[1..]).into_owned(),
+            _ => String::from_utf8_lossy(&frame.data[1..]).into_owned(),
+        };
+        let cleaned = text.trim_matches('\0').trim().to_owned();
+        (!cleaned.is_empty()).then_some(cleaned)
+    };
+    let album_artist = id3_frame_text("TPE2").unwrap_or_else(|| artist.clone());
+    let genre = tag.and_then(|t| t.genre()).unwrap_or_default();
+    let composer = id3_frame_text("TCOM").unwrap_or_default();
+    let cover = folder_art(path)
+        .and_then(|art| read_bounded_art(&art))
+        .and_then(|bytes| cache_cover(&bytes, covers).ok());
+    let (file_size, modified_ns, sidecar_modified_ns) = fingerprint(path);
+    let bitrate = Some(((info.dsd_rate as u64 * u64::from(info.channels)) / 1000) as u32);
+    Ok(Song {
+        path: path.to_path_buf(),
+        title,
+        artist,
+        album,
+        album_artist,
+        genre,
+        year: tag
+            .and_then(|t| t.year())
+            .and_then(|s| s.trim().get(..4).and_then(|y| y.parse().ok())),
+        track: tag
+            .and_then(|t| t.track())
+            .and_then(|s| s.split('/').next().and_then(|n| n.trim().parse().ok())),
+        disc: None,
+        duration: info.duration_secs,
+        cover,
+        details: TrackDetails {
+            file_size,
+            modified_ns,
+            sidecar_modified_ns,
+            folder_art_stamp: folder_art_stamp(path),
+            bitrate,
+            sample_rate: Some(info.pcm_rate),
+            channels: Some(info.channels as u8),
+            bit_depth: Some(1),
+            format: info.dsd_label(),
+            lyrics: String::new(),
+            tags: Default::default(),
+            composer,
+            label: String::new(),
+            catalog_number: String::new(),
+            is_dsd: true,
+            dsd_rate: Some(info.dsd_rate),
+            cue_audio_path: None,
+            cue_start_secs: None,
+            cue_end_secs: None,
         },
         ..Song::default()
     })

@@ -156,6 +156,7 @@ impl MusicApp {
                             bands: gains,
                             preamp_db: preamp,
                             balance: this.preferences.audio_effects.balance,
+                            ..Default::default()
                         };
                         this.initialize_sound(window, cx);
                         this.persist_modes();

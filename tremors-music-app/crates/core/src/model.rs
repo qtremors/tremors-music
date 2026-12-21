@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 Tremors and contributors
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -40,17 +40,150 @@ pub struct TrackDetails {
     pub format: String,
     pub lyrics: String,
     pub tags: std::collections::BTreeMap<String, String>,
+    pub composer: String,
+    pub label: String,
+    pub catalog_number: String,
+    pub is_dsd: bool,
+    pub dsd_rate: Option<u32>,
+    pub cue_audio_path: Option<PathBuf>,
+    pub cue_start_secs: Option<f64>,
+    pub cue_end_secs: Option<f64>,
+}
+
+/// Split multi-value tag strings (`A; B`, `A / B`, `A, B` when semicolon/slash used) into trimmed distinct names.
+pub fn split_multi_value(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let sep_split: Vec<&str> = if trimmed.contains(';') {
+        trimmed.split(';').collect()
+    } else if trimmed.contains(" / ") {
+        trimmed.split(" / ").collect()
+    } else {
+        vec![trimmed]
+    };
+    let mut out = Vec::new();
+    for part in sep_split {
+        let cleaned = part.trim();
+        if !cleaned.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(cleaned))
+        {
+            out.push(cleaned.to_owned());
+        }
+    }
+    if out.is_empty() {
+        out.push(trimmed.to_owned());
+    }
+    out
 }
 
 impl Song {
+    /// Actual local audio file on disk (resolves CUE virtual track paths to their backing file).
+    pub fn audio_path(&self) -> &Path {
+        self.details
+            .cue_audio_path
+            .as_deref()
+            .unwrap_or(self.path.as_path())
+    }
+
+    pub fn is_cue_track(&self) -> bool {
+        self.details.cue_audio_path.is_some()
+    }
+
+    pub fn is_lossless(&self) -> bool {
+        if self.details.is_dsd {
+            return true;
+        }
+        matches!(
+            self.details.format.to_ascii_uppercase().as_str(),
+            "FLAC"
+                | "ALAC"
+                | "WAV"
+                | "AIFF"
+                | "AIF"
+                | "AIFC"
+                | "WV"
+                | "WAVPACK"
+                | "APE"
+                | "CAF"
+                | "DSD64"
+                | "DSD128"
+                | "DSD256"
+                | "DSD512"
+                | "DSF"
+                | "DFF"
+                | "PCM"
+        )
+    }
+
+    pub fn is_hires(&self) -> bool {
+        self.details.is_dsd
+            || (self.is_lossless()
+                && (self.details.sample_rate.is_some_and(|r| r > 48_000)
+                    || self.details.bit_depth.is_some_and(|b| b >= 24)))
+    }
+
+    /// Compact technical format badge for tables and album heroes (`FLAC 24/96`, `DSD64`, `OPUS`).
+    pub fn format_badge(&self) -> String {
+        let fmt = if self.details.format.is_empty() {
+            "AUDIO"
+        } else {
+            self.details.format.as_str()
+        };
+        if self.details.is_dsd {
+            return fmt.to_owned();
+        }
+        let rate_part = self.details.sample_rate.map(|r| {
+            if r % 1000 == 0 {
+                format!("{}k", r / 1000)
+            } else {
+                format!("{:.1}k", r as f64 / 1000.0)
+            }
+        });
+        match (self.details.bit_depth, rate_part) {
+            (Some(bits), Some(rate)) if self.is_lossless() => format!("{fmt} {bits}/{rate}"),
+            (_, Some(rate)) => format!("{fmt} {rate}"),
+            _ => fmt.to_owned(),
+        }
+    }
+
+    pub fn split_artists(&self) -> Vec<String> {
+        let mut names = split_multi_value(&self.artist);
+        for aa in split_multi_value(&self.album_artist) {
+            if !names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&aa))
+            {
+                names.push(aa);
+            }
+        }
+        if names.is_empty() {
+            names.push("Unknown Artist".into());
+        }
+        names
+    }
+
+    pub fn split_genres(&self) -> Vec<String> {
+        split_multi_value(&self.genre)
+    }
+
     pub fn matches(&self, query: &str) -> bool {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return true;
         }
         let text = format!(
-            "{} {} {} {}",
-            self.title, self.artist, self.album, self.genre
+            "{} {} {} {} {} {} {}",
+            self.title,
+            self.artist,
+            self.album_artist,
+            self.album,
+            self.genre,
+            self.details.composer,
+            self.details.format,
         )
         .to_lowercase();
         trimmed

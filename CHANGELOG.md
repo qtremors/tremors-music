@@ -1,5 +1,12 @@
 # Tremors Music Changelog
 
+## [0.1.4] - 2026-12-21
+
+- Replaced `rodio` with a pure-Rust universal audio decoding and output pipeline (`symphonia` 0.6, `symphonia-opus`, `symphonia-codec-wavpack`, `ape-decoder`, `rubato`, `cpal`, and Windows `wasapi`) supporting FLAC, ALAC, WAV, AIFF/AIFC, CAF, WavPack, Monkey's Audio (`.ape`), DSD (`.dsf`/`.dff`), Opus, Ogg Vorbis, MP1/MP2/MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets.
+- Added pure-Rust DSD64–DSD512 parsing and 64-bit Blackman-Harris windowed-sinc FIR decimation, bounded CUE virtual-track scanning and segment seeking, multi-value artist/genre tag splitting, and extended composer/label/catalog metadata fields.
+- Added Rubato windowed-sinc resampling (`Fast`, `High`, `Ultra` presets), output DAC device enumeration, Shared vs. Exclusive / Direct Rate output mode with automatic DAC sample-rate switching, and live `SignalPath` playback telemetry.
+- Upgraded the 64-bit DSP engine with arbitrary Parametric EQ (`Peak`, `LowShelf`, `HighShelf`, `LowPass`, `HighPass`), AutoEQ / Equalizer APO `.txt` preset parsing, BS2B headphone crossfeed (`Subtle`, `Chu Moy`, `Jan Meier`), soft-knee peak limiting with clip counting, and bit-perfect bypass.
+
 ## [0.1.3] - 2026-12-07
 
 - Bumped the workspace version to 0.1.3 and resolved audited playback, DSP, metadata, lyric, persistence, UI accessibility, Windows backend, and packaging issues tracked in `TASKS.md`.

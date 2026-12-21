@@ -3,6 +3,7 @@
 
 pub mod backup;
 pub mod browsing;
+pub mod cue;
 pub mod library;
 pub mod lyrics;
 pub mod model;
