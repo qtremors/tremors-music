@@ -1,5 +1,12 @@
 # Tremors Music Changelog
 
+## [0.1.6] - 2026-12-21
+
+- Rebuilt Settings into a tabbed, max-width studio layout (`Audio Output`, `DSP & EQ`, `Playback`, `Library`, `Appearance`, `Backup`) with live DAC/interface selection, Shared vs. Exclusive output mode switching, Rubato Sinc resampler presets, and one-click offline EBU R128 ReplayGain album scanning.
+- Added the live Audio Signal Path Inspector modal displaying Source, ReplayGain, 64-bit DSP, Sample Rate Conversion, Output DAC, and clipped-sample telemetry with gold/emerald quality indicators.
+- Added the New Smart Mix modal with quick audiophile query chips and live library match counts, plus redesigned DSD/hi-res technical Track Details cards with modal click-occlusion protection.
+- Added the Batch Metadata Editor page pre-populated with shared tags across selected tracks, plus studio bulk selection actions for batch tag editing and ReplayGain scanning.
+
 ## [0.1.5] - 2026-12-21
 
 - Added offline EBU R128 (`-18 LUFS`) + 4× true-peak track and album ReplayGain scanning and atomic tag writing (`ebur128` + `lofty`) via `LibraryCommand::ScanReplayGain` with live progress events.

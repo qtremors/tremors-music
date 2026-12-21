@@ -24,6 +24,8 @@ impl MusicApp {
         let ids: Vec<_> = songs.iter().map(|s| s.id).collect();
         let favorites = ids.clone();
         let unfavorites = ids.clone();
+        let batch_ids = ids.clone();
+        let rg_ids = ids.clone();
         let disabled = songs.is_empty();
         div()
             .flex_shrink_0()
@@ -31,7 +33,13 @@ impl MusicApp {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .pb_3()
+            .px_4()
+            .py_2()
+            .mb_3()
+            .rounded_lg()
+            .bg(self.studio_palette().card)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
                 Button::new("select-all")
                     .ghost()
@@ -55,10 +63,13 @@ impl MusicApp {
             )
             .child(
                 div()
+                    .px_2()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().primary)
                     .child(format!("{} selected", ids.len())),
             )
+            .child(div().flex_1())
             .child(
                 Button::new("queue-selected")
                     .small()
@@ -80,6 +91,30 @@ impl MusicApp {
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_overlay(Overlay::AddManyToPlaylist(ids.clone()), window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("batch-edit-selected")
+                    .small()
+                    .label("Batch edit tags")
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.navigate(Page::BatchMetadata(batch_ids.clone()), window, cx);
+                    })),
+            )
+            .child(
+                Button::new("rg-scan-selected")
+                    .small()
+                    .label("Scan ReplayGain")
+                    .disabled(disabled || self.scanning)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.library.cancel.store(false, Ordering::Relaxed);
+                        this.status = "Scanning ReplayGain (EBU R128)…".into();
+                        this.send_library(LibraryCommand::ScanReplayGain {
+                            song_ids: rg_ids.clone(),
+                            album_mode: true,
+                        });
                         cx.notify();
                     })),
             )

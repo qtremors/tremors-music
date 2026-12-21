@@ -61,6 +61,11 @@ impl MusicApp {
     fn page_exists(&self, page: &Page) -> bool {
         match page {
             Page::Playlist(id) => self.snapshot.playlists.iter().any(|p| p.id == *id),
+            Page::SmartPlaylist(id) => {
+                tremors_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
+                    .iter()
+                    .any(|p| p.id == *id)
+            }
             _ => true,
         }
     }
@@ -98,12 +103,92 @@ impl MusicApp {
         };
         self.selection_mode = false;
         self.selected_songs.clear();
-        self.page = page;
-        self.page_revision += 1;
         self.metadata = None;
+        self.batch_metadata = None;
         self.lyric_editor = None;
         self.metadata_error = None;
         self.lyric_error = None;
+        if let Page::BatchMetadata(ids) = &page {
+            let selected: Vec<&Song> = self
+                .snapshot
+                .songs
+                .iter()
+                .filter(|s| ids.contains(&s.id))
+                .collect();
+            let common = |f: fn(&Song) -> String| -> String {
+                let mut iter = selected.iter().map(|s| f(s));
+                let Some(first) = iter.next() else {
+                    return String::new();
+                };
+                if iter.all(|v| v == first) {
+                    first
+                } else {
+                    String::new()
+                }
+            };
+            let artist_val = common(|s| s.artist.clone());
+            let album_val = common(|s| s.album.clone());
+            let album_artist_val = common(|s| s.album_artist.clone());
+            let genre_val = common(|s| s.genre.clone());
+            let composer_val = common(|s| s.details.composer.clone());
+            let year_val = common(|s| s.year.map(|y| y.to_string()).unwrap_or_default());
+            let disc_val = common(|s| s.disc.map(|d| d.to_string()).unwrap_or_default());
+            self.batch_metadata = Some(BatchMetadataDraft {
+                song_ids: ids.clone(),
+                artist: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
+                    if !artist_val.is_empty() {
+                        i.set_value(artist_val, window, cx);
+                    }
+                    i
+                }),
+                album: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
+                    if !album_val.is_empty() {
+                        i.set_value(album_val, window, cx);
+                    }
+                    i
+                }),
+                album_artist: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
+                    if !album_artist_val.is_empty() {
+                        i.set_value(album_artist_val, window, cx);
+                    }
+                    i
+                }),
+                genre: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
+                    if !genre_val.is_empty() {
+                        i.set_value(genre_val, window, cx);
+                    }
+                    i
+                }),
+                composer: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
+                    if !composer_val.is_empty() {
+                        i.set_value(composer_val, window, cx);
+                    }
+                    i
+                }),
+                year: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("e.g. 2024");
+                    if !year_val.is_empty() {
+                        i.set_value(year_val, window, cx);
+                    }
+                    i
+                }),
+                disc: cx.new(|cx| {
+                    let mut i = InputState::new(window, cx).placeholder("Disc #");
+                    if !disc_val.is_empty() {
+                        i.set_value(disc_val, window, cx);
+                    }
+                    i
+                }),
+                disc_total: cx.new(|cx| InputState::new(window, cx).placeholder("Total discs")),
+            });
+        }
+        self.page = page;
+        self.page_revision += 1;
         if let Page::LyricsEditor(id) = self.page {
             self.send_library(LibraryCommand::ReadLyrics(id));
         }
@@ -165,6 +250,7 @@ impl MusicApp {
         match &self.page {
             Page::LyricsEditor(_) => "Edit local lyrics".into(),
             Page::Metadata(_) => "Edit metadata".into(),
+            Page::BatchMetadata(ids) => format!("Batch edit {} tracks", ids.len()),
             Page::RecentlyPlayed => "Recently played".into(),
             Page::Home => "Home".into(),
             Page::Library => "Songs".into(),
@@ -173,6 +259,13 @@ impl MusicApp {
             Page::Genres => "Genres".into(),
             Page::Genre(genre) => genre.clone(),
             Page::Playlists => "Playlists".into(),
+            Page::SmartPlaylist(id) => {
+                tremors_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
+                    .into_iter()
+                    .find(|p| p.id == *id)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "Smart mix".into())
+            }
             Page::Search => "Search your library".into(),
             Page::Settings => "Settings".into(),
             Page::Lyrics => "Lyrics".into(),
@@ -196,14 +289,6 @@ impl MusicApp {
                 .to_string_lossy()
                 .into_owned(),
             Page::Folders => "Music folders".into(),
-            Page::BatchMetadata(ids) => format!("Batch edit {} tracks", ids.len()),
-            Page::SmartPlaylist(id) => {
-                tremors_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
-                    .into_iter()
-                    .find(|p| p.id == *id)
-                    .map(|p| p.name)
-                    .unwrap_or_else(|| "Smart mix".into())
-            }
         }
     }
 }

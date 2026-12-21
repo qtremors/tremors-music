@@ -76,10 +76,45 @@ actions!(
     ]
 );
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SettingsTab {
+    #[default]
+    AudioOutput,
+    DspEq,
+    Playback,
+    Library,
+    Appearance,
+    Backup,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 6] = [
+        Self::AudioOutput,
+        Self::DspEq,
+        Self::Playback,
+        Self::Library,
+        Self::Appearance,
+        Self::Backup,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AudioOutput => "Audio Output",
+            Self::DspEq => "DSP & EQ",
+            Self::Playback => "Playback",
+            Self::Library => "Library",
+            Self::Appearance => "Appearance",
+            Self::Backup => "Backup",
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Overlay {
     RestoreBackup,
     SleepTimer,
+    SignalPath,
+    CreateSmartPlaylist,
     CloseUnsaved,
     DiscardEdits(Page, bool),
     CreatePlaylist,
@@ -91,6 +126,18 @@ enum Overlay {
     Reset(bool),
     Details(Box<Song>),
     RelocateFolder(PathBuf),
+}
+
+struct BatchMetadataDraft {
+    song_ids: Vec<i64>,
+    artist: Entity<InputState>,
+    album: Entity<InputState>,
+    album_artist: Entity<InputState>,
+    genre: Entity<InputState>,
+    composer: Entity<InputState>,
+    year: Entity<InputState>,
+    disc: Entity<InputState>,
+    disc_total: Entity<InputState>,
 }
 
 #[derive(Clone)]
@@ -115,6 +162,7 @@ struct MusicApp {
     selection_mode: bool,
     selected_songs: std::collections::HashSet<i64>,
     metadata: Option<metadata::MetadataEditor>,
+    batch_metadata: Option<BatchMetadataDraft>,
     lyric_editor: Option<lyric_editor::Editor>,
     file_tx: mpsc::Sender<(file_tasks::FileTask, Option<PathBuf>)>,
     file_rx: mpsc::Receiver<(file_tasks::FileTask, Option<PathBuf>)>,
@@ -129,6 +177,11 @@ struct MusicApp {
     paths: AppPaths,
     library: LibraryHandle,
     audio: AudioHandle,
+    signal_path: Option<audio::SignalPath>,
+    #[cfg(any(windows, target_os = "linux"))]
+    output_devices: Vec<audio::output::OutputDeviceInfo>,
+    settings_tab: SettingsTab,
+    rg_progress: Option<(usize, usize, String)>,
     folder_rx: mpsc::Receiver<Option<PathBuf>>,
     folder_tx: mpsc::Sender<Option<PathBuf>>,
     picking_folder: bool,
@@ -154,6 +207,8 @@ struct MusicApp {
     query: String,
     search: Entity<InputState>,
     playlist_name: Entity<InputState>,
+    smart_name: Entity<InputState>,
+    smart_query: Entity<InputState>,
     folder_path: Entity<InputState>,
     relocate_path: Entity<InputState>,
     seek: Entity<SliderState>,
@@ -247,6 +302,39 @@ fn collection_artwork(cover: Option<PathBuf>, round: bool, cx: &App) -> AnyEleme
                 })
                 .size_12(),
             )
+            .into_any_element(),
+    }
+}
+
+fn collage_tile(cover: Option<PathBuf>, quadrant: usize, cx: &App) -> AnyElement {
+    let radius = px(8.);
+    let tile = div()
+        .w_full()
+        .aspect_ratio(1.)
+        .overflow_hidden()
+        .bg(cx.theme().muted)
+        .when(quadrant == 0, |d| d.rounded_tl(radius))
+        .when(quadrant == 1, |d| d.rounded_tr(radius))
+        .when(quadrant == 2, |d| d.rounded_bl(radius))
+        .when(quadrant == 3, |d| d.rounded_br(radius));
+    match cover {
+        Some(path) => tile
+            .child(
+                img(path)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .when(quadrant == 0, |image| image.rounded_tl(radius))
+                    .when(quadrant == 1, |image| image.rounded_tr(radius))
+                    .when(quadrant == 2, |image| image.rounded_bl(radius))
+                    .when(quadrant == 3, |image| image.rounded_br(radius)),
+            )
+            .into_any_element(),
+        None => tile
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(IconName::Music).size_6())
             .into_any_element(),
     }
 }

@@ -44,6 +44,20 @@ impl MusicApp {
         self.load_current_at(0.);
     }
 
+    pub(in crate::ui) fn sync_output_config(&mut self) {
+        self.send_audio(AudioCommand::OutputConfig {
+            device: self.preferences.output_device.clone(),
+            #[cfg(any(windows, target_os = "linux"))]
+            mode: self.preferences.output_mode,
+            resampler: self.preferences.resampler_quality,
+        });
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::ui) fn refresh_output_devices(&mut self) {
+        self.output_devices = audio::output::list_output_devices();
+    }
+
     pub(in crate::ui) fn load_current_at(&mut self, position: f64) {
         if self.metadata_busy() {
             return;
@@ -58,11 +72,20 @@ impl MusicApp {
             self.loaded = false;
             self.ended = false;
             self.seeking = false;
-            let (gain, replay_gain_db) = tremors_core::playback::replay_gain_info(
+            let (gain, replay_gain_db) = audio::replay_gain_info(
                 &song.details,
                 self.preferences.replay_gain,
                 self.preferences.album_replay_gain,
             );
+            let segment_start = song
+                .details
+                .cue_start_secs
+                .and_then(|s| Duration::try_from_secs_f64(s.max(0.)).ok())
+                .unwrap_or_default();
+            let segment_end = song
+                .details
+                .cue_end_secs
+                .and_then(|s| Duration::try_from_secs_f64(s.max(0.)).ok());
             self.send_audio(AudioCommand::Load {
                 song_id: song.id,
                 path: song.audio_path().to_path_buf(),
@@ -70,14 +93,8 @@ impl MusicApp {
                 start: Duration::try_from_secs_f64(self.position).unwrap_or_default(),
                 gain,
                 replay_gain_db,
-                segment_start: Duration::try_from_secs_f64(
-                    song.details.cue_start_secs.unwrap_or(0.),
-                )
-                .unwrap_or_default(),
-                segment_end: song
-                    .details
-                    .cue_end_secs
-                    .and_then(|s| Duration::try_from_secs_f64(s).ok()),
+                segment_start,
+                segment_end,
             });
             self.cache_lyrics();
             self.persist_queue();
@@ -101,27 +118,32 @@ impl MusicApp {
                 self.preferences.replay_gain,
                 self.preferences.album_replay_gain,
             );
+            let segment_start = song
+                .details
+                .cue_start_secs
+                .and_then(|s| Duration::try_from_secs_f64(s.max(0.)).ok())
+                .unwrap_or_default();
+            let segment_end = song
+                .details
+                .cue_end_secs
+                .and_then(|s| Duration::try_from_secs_f64(s.max(0.)).ok());
             audio::NextTrack {
                 song_id: song.id,
                 path: song.audio_path().to_path_buf(),
                 gain,
                 replay_gain_db,
-                segment_start: Duration::try_from_secs_f64(
-                    song.details.cue_start_secs.unwrap_or(0.),
-                )
-                .unwrap_or_default(),
-                segment_end: song
-                    .details
-                    .cue_end_secs
-                    .and_then(|s| Duration::try_from_secs_f64(s).ok()),
+                segment_start,
+                segment_end,
                 token: 0,
             }
         });
-        if next.as_ref().map(|n| (&n.path, n.song_id, n.gain))
+        if next
+            .as_ref()
+            .map(|n| (&n.path, n.song_id, n.gain, n.segment_start, n.segment_end))
             == self
                 .prepared_next
                 .as_ref()
-                .map(|n| (&n.path, n.song_id, n.gain))
+                .map(|n| (&n.path, n.song_id, n.gain, n.segment_start, n.segment_end))
         {
             return;
         }

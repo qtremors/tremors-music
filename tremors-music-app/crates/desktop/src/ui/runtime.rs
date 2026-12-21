@@ -26,8 +26,10 @@ impl MusicApp {
         let (media, media_rx) = crate::media::open(window);
         let library = service::spawn(paths.clone());
         let audio = audio::spawn();
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search songs, artists, albums…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search library, or try format:flac rate>=96000…")
+        });
         let folder_path = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Folder path, e.g. C:\\Music or /home/you/Music")
@@ -37,6 +39,10 @@ impl MusicApp {
                 .placeholder("New folder path, e.g. C:\\Music or /home/you/Music")
         });
         let playlist_name = cx.new(|cx| InputState::new(window, cx).placeholder("Playlist name"));
+        let smart_name = cx.new(|cx| InputState::new(window, cx).placeholder("Smart mix name"));
+        let smart_query = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("e.g. hires:true format:flac rate>=96000")
+        });
         let seek = cx.new(|_| SliderState::new().min(0.).max(100.).step(0.1));
         let volume = cx.new(|_| {
             SliderState::new()
@@ -151,11 +157,14 @@ impl MusicApp {
             }
         })
         .detach();
+        #[cfg(any(windows, target_os = "linux"))]
+        let output_devices = audio::output::list_output_devices();
         Self {
             backup_review: None,
             selection_mode: false,
             selected_songs: Default::default(),
             metadata: None,
+            batch_metadata: None,
             lyric_editor: None,
             file_tx,
             file_rx,
@@ -170,6 +179,11 @@ impl MusicApp {
             paths,
             library,
             audio,
+            signal_path: None,
+            #[cfg(any(windows, target_os = "linux"))]
+            output_devices,
+            settings_tab: SettingsTab::AudioOutput,
+            rg_progress: None,
             folder_rx,
             folder_tx,
             picking_folder: false,
@@ -195,6 +209,8 @@ impl MusicApp {
             query: String::new(),
             search,
             playlist_name,
+            smart_name,
+            smart_query,
             folder_path,
             relocate_path,
             seek,
@@ -295,6 +311,7 @@ impl MusicApp {
                         self.ended = self.duration > 0. && self.position >= self.duration;
                         self.cache_lyrics();
                         self.apply_theme(window, cx);
+                        self.sync_output_config();
                         let volume = snapshot.preferences.volume.clamp(0., 1.);
                         self.send_audio(AudioCommand::Volume(volume));
                         #[cfg(target_os = "linux")]
@@ -344,6 +361,14 @@ impl MusicApp {
                     self.status = message;
                     self.warnings = warnings;
                 }
+                LibraryEvent::ReplayGainProgress {
+                    done,
+                    total,
+                    current,
+                } => {
+                    self.rg_progress = Some((done, total, current.clone()));
+                    self.status = format!("ReplayGain EBU R128: {done}/{total} · {current}");
+                }
                 LibraryEvent::LyricsLoaded(document) => {
                     self.receive_lyrics(document, false, window, cx)
                 }
@@ -385,20 +410,17 @@ impl MusicApp {
                     self.append_picture(id, picture, window, cx)
                 }
                 LibraryEvent::OperationFinished { message, warnings } => {
+                    self.rg_progress = None;
+                    self.audio_edit_pending = false;
                     self.status = message;
                     self.warnings = warnings;
                 }
                 LibraryEvent::Warning(message) => {
                     self.warnings.push(message);
                 }
-                LibraryEvent::ReplayGainProgress {
-                    done,
-                    total,
-                    current,
-                } => {
-                    self.status = format!("ReplayGain EBU R128: {done}/{total} · {current}");
-                }
                 LibraryEvent::Error(message) => {
+                    self.rg_progress = None;
+                    self.audio_edit_pending = false;
                     self.status = message;
                     self.scanning = false;
                 }
@@ -406,6 +428,10 @@ impl MusicApp {
         }
         while let Ok(event) = self.audio.events.try_recv() {
             match event {
+                AudioEvent::SignalPath(sp) => {
+                    self.signal_path = Some(sp);
+                    changed = true;
+                }
                 AudioEvent::EditReady {
                     generation,
                     released,
