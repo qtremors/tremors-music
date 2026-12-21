@@ -1,7 +1,7 @@
 # Rust and local distribution output
-/tremors-music-app/target/
-/tremors-music-app/dist/
-/tremors-music-app/vendor/
+/mixdio-app/target/
+/mixdio-app/dist/
+/mixdio-app/vendor/
 
 # Local application data and development overrides
 .env
@@ -19,7 +19,7 @@
 *.db-wal
 *.db-journal
 /covers/
-/tremors-music-app/covers/
+/mixdio-app/covers/
 /logs/
 *.log
 /music_test/

@@ -1,10 +1,10 @@
-# Tremors Music Task Backlog
+# Mixdio Task Backlog
 
-> **Version:** 0.1.3 (`ag-dev`) | **Last Updated:** 2026-12-07
+> **Version:** 0.1.8 (`ag-dev`) | **Last Updated:** 2026-12-21
 
 Tracked findings and four release checks. Existing task IDs are retained for reference; newly audited `ag-dev` and pre-existing findings are organized by subsystem and severity.
 
-Code paths are relative to `tremors-music-app/`. See [DEVELOPMENT.md](DEVELOPMENT.md#verification) for test commands, manual checklists, and recorded results.
+Code paths are relative to `mixdio-app/`. See [DEVELOPMENT.md](DEVELOPMENT.md#verification) for test commands, manual checklists, and recorded results.
 
 ## Release verification
 

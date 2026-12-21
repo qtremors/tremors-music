@@ -1,4 +1,14 @@
-# Tremors Music Changelog
+# Mixdio Changelog
+
+## [0.1.8] - 2026-12-21
+
+- Renamed the application, workspace (`mixdio-app/`), Cargo crates (`mixdio`, `mixdio-core`), desktop binary (`mixdio` / `mixdio.exe`), brand icons (`Mixdio.{svg,png,ico}`), and packaging artifacts from **Tremors Music** to **Mixdio**.
+- Updated window titles, `Mixdio STUDIO` sidebar wordmark, Settings footer, OS media controls (`display_name = "Mixdio"`, `dbus_name = "mixdio"`), Windows version resources, NSIS installer, Linux `.desktop` entry, documentation, and landing page.
+- Switched default local data directory to `Mixdio` with `MIXDIO_DATA_DIR` (retaining legacy `TREMORS_DATA_DIR` fallback) and `.mixdio-backup` curation archives (continuing to accept legacy `.tremors-backup` archives on restore).
+- Bundled offline OFL typography (`Manrope` + `JetBrains Mono` in `assets/fonts/`), warm-neutral Obsidian Dark / Pure OLED / Crisp Light tonal surfaces with subtle hairlines, elevated artwork shadows, pill navigation and segmented controls, and solid white slider thumbs.
+- Added pure-Rust dominant artwork color extraction (`extract_cover_hsl`) driving dynamic color-washed album/artist/playlist heroes, ambient fullscreen listening mode, and a floating bottom Now Playing dock with a shape-morphing Play/Pause transport button.
+- Added a collapsible 320 px right-side `Up Next` / `Lyrics` inspector drawer with responsive Home card reflow, upgraded the 10-band Graphic EQ to vertical studio console faders, and unified dialogs, folders, filters, selection bars, and metadata/lyric editors under the new visual system.
+- Added a standalone zero-dependency demo library generator (`mixdio-app/scripts/generate-demo-library.py`) creating tagged lossless, Hi-Res 24/96, DSD64, CUE sheet, procedural album art, and synced LRC/TTML lyric fixtures for screenshots and offline testing.
 
 ## [0.1.7] - 2026-12-21
 

@@ -1,14 +1,14 @@
-# Tremors Music - Privacy Policy
+# Mixdio - Privacy Policy
 
 ## Local processing
 
-Tremors Music processes music locally. It has no accounts, telemetry, uploads, cloud sync, online metadata lookup or automatic update checks. Icons are bundled; no backend server is needed.
+Mixdio processes music locally. It has no accounts, telemetry, uploads, cloud sync, online metadata lookup or automatic update checks. Icons are bundled; no backend server is needed.
 
 The app reads selected music folders, metadata, embedded artwork and matching `.lrc`, `.ttml`, and `.txt` lyric files. Browsing and scanning never modify music. The metadata editor writes tags, embedded lyrics, and images only when you choose **Save to file**. It checks for outside file changes and validates a temporary copy before replacing the original. The local lyric editor writes a matching sidecar only when you choose **Save lyrics**, with an outside-change check. Folder removal and library resets never delete music. Automatic folder updates watch only registered roots and can be disabled.
 
 ## Stored data
 
-Its local data directory under Windows local app data or Linux XDG local data holds `library.sqlite3`, SQLite WAL/shared-memory files, cached covers, chosen local artist/playlist images and `startup.log`. The local startup log records version, platform and diagnostic errors; it is never uploaded. Music folders shows the location; `TREMORS_DATA_DIR` overrides it for testing. The database stores paths, tags, lyrics, playlists, favorites, counts, preferences, queue IDs and playback position.
+Its local data directory under Windows local app data or Linux XDG local data holds `library.sqlite3`, SQLite WAL/shared-memory files, cached covers, chosen local artist/playlist images and `startup.log`. The local startup log records version, platform and diagnostic errors; it is never uploaded. Music folders shows the location; `MIXDIO_DATA_DIR` (or legacy `TREMORS_DATA_DIR`) overrides it for testing. The database stores paths, tags, lyrics, playlists, favorites, counts, preferences, queue IDs and playback position.
 
 ## Desktop integration
 

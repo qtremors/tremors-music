@@ -1,6 +1,6 @@
-# Tremors Music - Developer Documentation
+# Mixdio - Developer Documentation
 
-Architecture, repository conventions, setup, builds, and verification for the native Rust application. Run Cargo commands from `tremors-music-app/`.
+Architecture, repository conventions, setup, builds, and verification for the native Rust application. Run Cargo commands from `mixdio-app/`.
 
 ## Contents
 
@@ -30,13 +30,13 @@ tremors-music/
 ├── TASKS.md                    # Known issues and unfinished work
 ├── LICENSE.md                  # Project license and complete GPL text
 ├── PRIVACY.md                  # User-facing local data and privacy policy
-├── assets/                     # Canonical TremorsMusic.svg/.png/.ico branding
+├── assets/                     # Canonical Mixdio.svg/.png/.ico branding
 ├── docs/                       # Static GitHub Pages website only
 │   ├── index.html              # Product landing page
 │   ├── scripts.js              # Live GitHub release metadata and statistics
 │   ├── styles.css
 │   └── assets/                 # Website copies of canonical branding
-└── tremors-music-app/           # Cargo workspace and application tooling
+└── mixdio-app/           # Cargo workspace and application tooling
     ├── Cargo.toml, Cargo.lock
     ├── rust-toolchain.toml
     ├── .cargo/                 # Target configuration
@@ -65,7 +65,7 @@ flowchart LR
     Media --> OS[Windows SMTC / Linux MPRIS]
 ```
 
-`tremors-core` owns models, persistence, scanning, browsing, lyric timing, queues, preferences, and playback services. It does not depend on the desktop crate or GPUI. `tremors-music` composes those capabilities into desktop views and platform integration. Keep product behavior in core services where possible; introduce additional crates only when a concrete dependency boundary warrants one.
+`mixdio-core` owns models, persistence, scanning, browsing, lyric timing, queues, preferences, and playback services. It does not depend on the desktop crate or GPUI. `mixdio` composes those capabilities into desktop views and platform integration. Keep product behavior in core services where possible; introduce additional crates only when a concrete dependency boundary warrants one.
 
 The desktop shell lives in `crates/desktop/src/ui/`. Keep state ownership in `mod.rs`, worker initialization and events in `runtime.rs`, playback transitions in `playback.rs`, navigation actions in `navigation.rs`, appearance mapping in `theme.rs`, editor state in `metadata.rs` and `lyric_editor.rs`, curation review in `backup.rs`, bulk actions in `selection.rs`, sound preferences in `audio_settings.rs`, native picker requests in `file_tasks.rs`, sleep-timer orchestration in `timer.rs`, shared entry transitions in `motion.rs`, scroll/focus reveal and browsing restoration in `scrolling.rs`, and modal focus ownership in `dialogs.rs`, and shared field/search/textarea geometry in `inputs.rs`. The `views/` directory separates the local library home, library lists, rows/cards, sidebar, player, lyrics, fullscreen, folders, filters, metadata forms, settings, headers, and overlays. The desktop pane keeps transport controls above the navigation toolbar; the sidebar remains visible while browsing. Gallery columns adapt to window width. `views/mod.rs` composes those views. View methods remain private to the UI module.
 
@@ -99,7 +99,7 @@ Souvlaki connects Windows SMTC and Linux MPRIS through local events. Artwork use
 
 ### Local data
 
-The app uses the `Tremors Music` data directory and `library.sqlite3`. Music folders shows the exact location; `TREMORS_DATA_DIR` overrides it for isolated tests.
+The app uses the `Mixdio` data directory and `library.sqlite3`. Music folders shows the exact location; `MIXDIO_DATA_DIR` overrides it for isolated tests.
 
 ## Technology stack
 
@@ -130,7 +130,7 @@ Exact dependency versions live in the Cargo manifests and lockfile. The workspac
 
 ```bash
 git clone https://github.com/qtremors/tremors-music.git
-cd tremors-music/tremors-music-app
+cd tremors-music/mixdio-app
 ```
 
 `rust-toolchain.toml` and the committed `Cargo.lock` pin the toolchain and dependencies. GPUI Kit selects matching GPUI snapshots. Use `--locked` for builds and tests.
@@ -140,7 +140,7 @@ cd tremors-music/tremors-music-app
 Install Visual Studio 2022 with Desktop development with C++, a Windows SDK, and NSIS 3.11 or newer. In Developer PowerShell:
 
 ```powershell
-cargo run --locked -p tremors-music --target x86_64-pc-windows-msvc
+cargo run --locked -p mixdio --target x86_64-pc-windows-msvc
 .\scripts\build-windows.ps1
 ```
 
@@ -150,7 +150,7 @@ Native releases target Windows 10 version 1903 or newer and Windows 11 x64. The 
 
 Build on the Linux machine that will run the app. The commands below cover Debian/Ubuntu, Arch/Manjaro, and Fedora. These are source-build prerequisites, not a claim that every distribution has been tested. Native Linux release and hardware checks remain recorded in [TASKS.md](TASKS.md#release-verification). There are no published `.deb`, `.rpm`, AUR, Flatpak, or AppImage packages maintained by this repository.
 
-Install [Rust through rustup](https://rust-lang.org/tools/install/), then reopen your terminal. Cargo selects the version pinned in `rust-toolchain.toml`; a distribution's default Rust package may not match it. Run the commands from `tremors-music-app/` after cloning as shown above.
+Install [Rust through rustup](https://rust-lang.org/tools/install/), then reopen your terminal. Cargo selects the version pinned in `rust-toolchain.toml`; a distribution's default Rust package may not match it. Run the commands from `mixdio-app/` after cloning as shown above.
 
 **Debian / Ubuntu / Mint**
 
@@ -183,13 +183,13 @@ For other distributions, install equivalent C/C++ build tools and ALSA, X11/XCB,
 
 ```bash
 # Run a development build.
-cargo run --locked -p tremors-music
+cargo run --locked -p mixdio
 
 # Test core, build an optimized binary, and create binary/source archives.
 CARGO_BUILD_JOBS=2 bash scripts/build-linux.sh
 ```
 
-The script builds for the host architecture: `x86_64` becomes `x64`, and `aarch64` becomes `arm64`. It does not cross-compile or bundle system libraries. Install the resulting archive from `dist/` using [Linux installation](#linux-installation), or run `./target/release/tremors-music` directly. If `CARGO_TARGET_DIR` is set, the binary is under that directory instead.
+The script builds for the host architecture: `x86_64` becomes `x64`, and `aarch64` becomes `arm64`. It does not cross-compile or bundle system libraries. Install the resulting archive from `dist/` using [Linux installation](#linux-installation), or run `./target/release/mixdio` directly. If `CARGO_TARGET_DIR` is set, the binary is under that directory instead.
 
 **Desktop requirements**
 
@@ -214,69 +214,69 @@ Choose the binary archive matching `uname -m`: `linux-x64` for `x86_64`, or `lin
 From the directory containing the archive and its `.sha256` file, set `archive` to the exact downloaded filename. For a local build, change to `dist/` first:
 
 ```bash
-archive='TremorsMusic-<version>-linux-<architecture>.tar.gz'
+archive='Mixdio-<version>-linux-<architecture>.tar.gz'
 sha256sum -c "$archive.sha256" &&
   tar -xzf "$archive" &&
   cd "${archive%.tar.gz}" &&
-  ./tremors-music
+  ./mixdio
 ```
 
 Replace `<version>` and `<architecture>` with the filename's values. Continue only if the checksum succeeds. Run as your regular desktop user. To install for that user, close the app and run these commands from the extracted directory:
 
 ```bash
-install -Dm755 tremors-music "$HOME/.local/bin/tremors-music"
-install -Dm644 tremorsmusic.png "$HOME/.local/share/icons/tremorsmusic.png"
+install -Dm755 mixdio "$HOME/.local/bin/mixdio"
+install -Dm644 mixdio.png "$HOME/.local/share/icons/mixdio.png"
 mkdir -p "$HOME/.local/share/applications"
-cat > "$HOME/.local/share/applications/tremors-music.desktop" <<EOF
+cat > "$HOME/.local/share/applications/mixdio.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Tremors Music
+Name=Mixdio
 Comment=Your music. Your space.
-Exec="$HOME/.local/bin/tremors-music"
-Icon=$HOME/.local/share/icons/tremorsmusic.png
+Exec="$HOME/.local/bin/mixdio"
+Icon=$HOME/.local/share/icons/mixdio.png
 Terminal=false
 Categories=AudioVideo;Audio;Player;
 EOF
-"$HOME/.local/bin/tremors-music"
+"$HOME/.local/bin/mixdio"
 ```
 
-The app is available in your desktop's application menu. If `~/.local/bin` is on `PATH`, you can also run `tremors-music` from a terminal; otherwise use the full path above. Keep the package's license and source information for redistribution. Updates use the same install commands with a newer matching archive, with the app closed.
+The app is available in your desktop's application menu. If `~/.local/bin` is on `PATH`, you can also run `mixdio` from a terminal; otherwise use the full path above. Keep the package's license and source information for redistribution. Updates use the same install commands with a newer matching archive, with the app closed.
 
 To uninstall, close the app and remove only the installed binary, icon, and launcher:
 
 ```bash
-rm -f -- "$HOME/.local/bin/tremors-music" \
-  "$HOME/.local/share/icons/tremorsmusic.png" \
-  "$HOME/.local/share/applications/tremors-music.desktop"
+rm -f -- "$HOME/.local/bin/mixdio" \
+  "$HOME/.local/share/icons/mixdio.png" \
+  "$HOME/.local/share/applications/mixdio.desktop"
 ```
 
-Music and library data remain on your device. The app's Music folders view shows the data directory; `TREMORS_DATA_DIR` can override it. For a missing shared library, launch the extracted binary from a terminal and inspect its error. Use `ldd ./tremors-music` only on a locally built binary or a trusted release to identify missing dependencies. A glibc-version error requires a compatible build, not copying random shared libraries into the app folder.
+Music and library data remain on your device. The app's Music folders view shows the data directory; `MIXDIO_DATA_DIR` can override it. For a missing shared library, launch the extracted binary from a terminal and inspect its error. Use `ldd ./mixdio` only on a locally built binary or a trusted release to identify missing dependencies. A glibc-version error requires a compatible build, not copying random shared libraries into the app folder.
 
 ### Windows GNU cross-build from Linux
 
-Use the toolchain specified in `rust-toolchain.toml` and install MinGW-w64 with GCC/G++, headers, and binutils. Release builds embed the checked-in shaders; this build step needs no shader compiler or Wine. From `tremors-music-app/`:
+Use the toolchain specified in `rust-toolchain.toml` and install MinGW-w64 with GCC/G++, headers, and binutils. Release builds embed the checked-in shaders; this build step needs no shader compiler or Wine. From `mixdio-app/`:
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
-cargo build --locked --release -p tremors-music --target x86_64-pc-windows-gnu
+cargo build --locked --release -p mixdio --target x86_64-pc-windows-gnu
 ```
 
-The executable is `target/x86_64-pc-windows-gnu/release/tremors-music.exe` relative to the workspace. Inspect DLL imports and include any required non-system runtime DLLs when packaging. The Windows packaging script uses native MSVC; a successful GNU cross-build does not establish native Windows rendering, physical audio, or SMTC behavior.
+The executable is `target/x86_64-pc-windows-gnu/release/mixdio.exe` relative to the workspace. Inspect DLL imports and include any required non-system runtime DLLs when packaging. The Windows packaging script uses native MSVC; a successful GNU cross-build does not establish native Windows rendering, physical audio, or SMTC behavior.
 
 ## Naming and versioning
 
 | Area | Convention | Example |
 | --- | --- | --- |
-| Project branding | PascalCase product stem | `TremorsMusic.svg` |
-| Cargo packages and executables | Lowercase kebab case | `tremors-music`, `tremors-core` |
+| Project branding | PascalCase product stem | `Mixdio.svg` |
+| Cargo packages and executables | Lowercase kebab case | `mixdio`, `mixdio-core` |
 | Rust modules and functions | Rust snake case | `startup.rs`, `scan_folder` |
 | Rust types | Rust PascalCase | `AppPaths` |
 | Project and technical Markdown | Uppercase descriptive names | `DEVELOPMENT.md` |
 | Scripts and website files | Lowercase kebab case | `build-windows.ps1`, `index.html` |
-| Distribution artifacts | Product-version-platform-architecture-kind | `TremorsMusic-<version>-windows-x64-setup.exe` |
+| Distribution artifacts | Product-version-platform-architecture-kind | `Mixdio-<version>-windows-x64-setup.exe` |
 
 `[workspace.package].version` in `Cargo.toml` is the application version source. Both crates inherit it. UI labels, logs, Windows executable resources, and packaging use Cargo's version. Keep the lockfile's local package entries aligned when explicitly changing versions. Public product pages avoid fixed release labels; the website obtains published release metadata from GitHub. Rust desktop packaging has no Android version-code field.
 
@@ -291,7 +291,7 @@ Install the [Windows prerequisites](#windows), including Rust, Visual Studio's C
 Run these steps in order. Each failed check stops the sequence before packaging:
 
 ```powershell
-Set-Location .\tremors-music-app
+Set-Location .\mixdio-app
 $env:CARGO_BUILD_JOBS = '2'
 
 # Check formatting, then compile and lint every workspace target.
@@ -302,7 +302,7 @@ cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc 
 if ($LASTEXITCODE -ne 0) { throw 'Clippy failed.' }
 
 # Run core tests before creating any release packages.
-cargo test --locked -p tremors-core --target x86_64-pc-windows-msvc
+cargo test --locked -p mixdio-core --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
 
 # Build the optimized app, installer, portable ZIP, source ZIP, and checksums.
@@ -311,9 +311,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Core tests failed.' }
 
 `-SkipTests` avoids repeating the successful test step immediately above. The script still builds the release executable, includes matching dependency sources, and runs NSIS. For a normal build without the separate preflight checks, `.\scripts\build-windows.ps1` runs core tests itself before compiling and packaging.
 
-The uncompressed application is `tremors-music-app/target/x86_64-pc-windows-msvc/release/tremors-music.exe` relative to the repository root. The installer, portable ZIP, source ZIP, and their checksum files are written to `tremors-music-app/dist/`. The standalone executable is larger than the compressed installer.
+The uncompressed application is `mixdio-app/target/x86_64-pc-windows-msvc/release/mixdio.exe` relative to the repository root. The installer, portable ZIP, source ZIP, and their checksum files are written to `mixdio-app/dist/`. The standalone executable is larger than the compressed installer.
 
-After packaging, verify the generated checksums from `tremors-music-app/`:
+After packaging, verify the generated checksums from `mixdio-app/`:
 
 ```powershell
 Get-ChildItem .\dist\*.sha256 | ForEach-Object {
@@ -329,7 +329,7 @@ Complete the [desktop](#desktop-manual-checklist) and [installer](#windows-insta
 
 ### Optional clean Windows build
 
-A clean build discards cached release compilation and takes longer. Use it when specifically validating a fresh build, rather than for ordinary documentation changes. From `tremors-music-app/`, run this **before** the final-build sequence above, skipping its `Set-Location` line because you are already in that directory:
+A clean build discards cached release compilation and takes longer. Use it when specifically validating a fresh build, rather than for ordinary documentation changes. From `mixdio-app/`, run this **before** the final-build sequence above, skipping its `Set-Location` line because you are already in that directory:
 
 ```powershell
 cargo clean --release --target x86_64-pc-windows-msvc
@@ -340,16 +340,16 @@ For native Linux builds and archives, use the [Linux build instructions](#linux)
 
 ### Generated packages
 
-Release output under `tremors-music-app/dist/`:
+Release output under `mixdio-app/dist/`:
 
 | Platform | Artifact |
 | --- | --- |
-| Windows installer | `TremorsMusic-<version>-windows-x64-setup.exe` |
-| Windows portable | `TremorsMusic-<version>-windows-x64-portable.zip` |
-| Windows corresponding source | `TremorsMusic-<version>-windows-x64-source.zip` |
-| Linux x64 | `TremorsMusic-<version>-linux-x64.tar.gz` |
-| Linux ARM64 | `TremorsMusic-<version>-linux-arm64.tar.gz` |
-| Linux corresponding source | `TremorsMusic-<version>-linux-<architecture>-source.tar.gz` |
+| Windows installer | `Mixdio-<version>-windows-x64-setup.exe` |
+| Windows portable | `Mixdio-<version>-windows-x64-portable.zip` |
+| Windows corresponding source | `Mixdio-<version>-windows-x64-source.zip` |
+| Linux x64 | `Mixdio-<version>-linux-x64.tar.gz` |
+| Linux ARM64 | `Mixdio-<version>-linux-arm64.tar.gz` |
+| Linux corresponding source | `Mixdio-<version>-linux-<architecture>-source.tar.gz` |
 | Integrity | Matching `.sha256` file beside each artifact |
 
 The installer installs per user, creates shortcuts and an uninstall entry, and retains library data on removal. The Windows installer contains only the application, license, source information, and NSIS notices. Project and developer Markdown files are not installed. Portable and Linux archives also include the root documentation. `SOURCE.txt` identifies the exact matching source archive and release location. Windows installer and portable packages share one source archive; Linux packages have their own matching source archive. Source archives include the exact local application source, including uncommitted edits, lockfile, scripts, patched renderer, shaders, and vendored Cargo dependency sources and notices. Dependencies keep their own licenses. NSIS is installed separately as a build tool.
@@ -362,16 +362,16 @@ Release builds optimize for size with thin LTO and stripped symbols. Checked-in 
 
 `Preferences` stores volume, shuffle, repeat, theme, accent, artwork visibility, folder watching, ReplayGain, and sorting in the local library. Defaults use a dark theme, red accent, visible artwork, enabled folder watching, and disabled ReplayGain. There is no required account, backend, or network configuration.
 
-Set `TREMORS_DATA_DIR` to use an isolated library for testing. `AppPaths` creates the directory and cover cache, and selects `library.sqlite3`. Music folders displays the resolved directory. Browsing and scanning read music files; only an explicit metadata Save writes them. Use fixture copies for editor tests. Reset and cleanup operations act on application records and generated artwork.
+Set `MIXDIO_DATA_DIR` to use an isolated library for testing. `AppPaths` creates the directory and cover cache, and selects `library.sqlite3`. Music folders displays the resolved directory. Browsing and scanning read music files; only an explicit metadata Save writes them. Use fixture copies for editor tests. Reset and cleanup operations act on application records and generated artwork.
 
-Startup diagnostics use `startup.log` in the data directory, normally `%LOCALAPPDATA%\Tremors\Tremors Music\data\startup.log` on Windows, with `TremorsMusic-startup.log` in the system temporary directory as a fallback. Logs remain local. Desktop media controls expose current-track metadata to the operating system. See [privacy policy](PRIVACY.md) for stored data, backup, reset, removal, and website requests.
+Startup diagnostics use `startup.log` in the data directory, normally `%LOCALAPPDATA%\Tremors\Mixdio\data\startup.log` on Windows, with `Mixdio-startup.log` in the system temporary directory as a fallback. Logs remain local. Desktop media controls expose current-track metadata to the operating system. See [privacy policy](PRIVACY.md) for stored data, backup, reset, removal, and website requests.
 
 ## Verification
 
 Run focused checks appropriate to the change:
 
 ```bash
-cargo test --locked -p tremors-core
+cargo test --locked -p mixdio-core
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
@@ -382,7 +382,7 @@ Record verification results and limitations under [Recording results](#recording
 
 ### Desktop manual checklist
 
-Use an isolated `TREMORS_DATA_DIR` and real music on each supported desktop environment. Synthetic fixtures verify codecs, rather than listening quality.
+Use an isolated `MIXDIO_DATA_DIR` and real music on each supported desktop environment. Synthetic fixtures verify codecs, rather than listening quality.
 
 | Area | Checks and expected behavior |
 | --- | --- |
@@ -443,9 +443,9 @@ Physical hardware, accessibility, installer lifecycle, and large-library checks 
 
 ### Windows renderer source and shaders
 
-`tremors-music-app/third-party/gpui-pre-windows/` contains GPUI Windows 0.3.7
+`mixdio-app/third-party/gpui-pre-windows/` contains GPUI Windows 0.3.7
 from crates.io, copyright Zed Industries, licensed under Apache-2.0. Its original
-[Apache-2.0 license](tremors-music-app/third-party/gpui-pre-windows/LICENSE-APACHE) and HLSL/Rust source are included. Cargo.lock pins the remaining dependencies.
+[Apache-2.0 license](mixdio-app/third-party/gpui-pre-windows/LICENSE-APACHE) and HLSL/Rust source are included. Cargo.lock pins the remaining dependencies.
 
 The local build script embeds checked-in DXBC shaders for release builds on either
 a Windows or Linux build host. Upstream release compilation assumes a Windows
@@ -460,7 +460,7 @@ The 18 shader files were compiled from the included, unchanged HLSL sources usin
 Microsoft Windows SDK 10.0.26100.3916 (`fxc.exe`, compiler 10.1), with `/O3`,
 vertex profile `vs_4_1` and pixel profile `ps_4_1`. SHA-256 checksums are recorded
 in `shaders/SHA256SUMS`. Regenerate them on Windows with
-`tremors-music-app/scripts/compile-shaders.ps1`; ordinary builds use the checked-in
+`mixdio-app/scripts/compile-shaders.ps1`; ordinary builds use the checked-in
 bytecode and do not run the shader compiler. The SDK compiler is a build tool and
 is not distributed with the application. Windows and Linux application builds are native; Wine is not a runtime requirement.
 
@@ -470,7 +470,7 @@ remain with their sources in the corresponding-source package.
 ### Installer notices
 
 The installer uses unmodified NSIS 3.11 or newer and its LZMA engine. Its third-party
-copyright and license texts are in `tremors-music-app/installer/licenses/NSIS.txt` (packaged as `NSIS-LICENSES.txt`), also installed with the app.
+copyright and license texts are in `mixdio-app/installer/licenses/NSIS.txt` (packaged as `NSIS-LICENSES.txt`), also installed with the app.
 NSIS itself is open source; application licensing remains GPL-3.0-only. NSIS is
 a build tool, with native compiler packages available for Windows and Linux.
 NSIS source is available from [the NSIS project](https://sourceforge.net/projects/nsis/).

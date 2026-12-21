@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/TremorsMusic.svg" alt="Tremors Music logo" width="120" />
+  <img src="assets/Mixdio.svg" alt="Mixdio logo" width="120" />
 </p>
 
-<h1 align="center"><a href="https://qtremors.github.io/tremors-music/">Tremors Music</a></h1>
+<h1 align="center"><a href="https://qtremors.github.io/tremors-music/">Mixdio</a></h1>
 
 <p align="center">Your music. Your space.</p>
 <p align="center">A private, native music player for Windows and Linux.</p>
@@ -25,9 +25,9 @@
 > [!NOTE]
 > **Privacy first:** Music, lyrics, playlists, and preferences stay on your device. The desktop app has no accounts, ads, telemetry, or online metadata lookups.
 
-## Why Tremors Music
+## Why Mixdio
 
-Tremors Music gives your local music collection a home without accounts, ads, telemetry, or cloud services. Your library stays on your device. Music files change only when you save edits in the metadata editor.
+Mixdio gives your local music collection a home without accounts, ads, telemetry, or cloud services. Your library stays on your device. Music files change only when you save edits in the metadata editor.
 
 ## Download
 
@@ -39,25 +39,23 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 
 - **Library home:** Rediscover recently added albums, records in your rotation, and your own playlists, all drawn from music on your device.
 - **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Open album details, switch between an artist’s albums and songs, or use compact song tables with global search and sorting.
-- **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the compact top player. Use the grouped sidebar to move through your library.
+- **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the compact bottom dock. Use the grouped sidebar to move through your library.
 - **Music folders:** Browse indexed directories and subfolders, play a whole subtree, or choose folders with a native picker or typed paths. Scan incrementally, watch for changes, cancel scans, and relocate folders while retaining matching records.
-- **Playback:** Gapless preloading, transport controls, shuffle/repeat, desktop media controls, 10-band EQ with presets, preamp, balance, and 0.5–2× speed (tempo and pitch change together).
-- **Queues and playlists:** Select multiple songs for queue, playlist, and favorite actions. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists.
+- **Playback:** Pure-Rust universal audio decoding (FLAC, ALAC, WAV, AIFF, CAF, WavPack, Monkey’s Audio, DSD `.dsf`/`.dff`, Opus, Ogg Vorbis, MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets), gapless preloading, Shared/Exclusive output, Rubato Sinc resampling, 64-bit Graphic & Parametric EQ with AutoEQ `.txt` import, BS2B crossfeed, preamp, balance, and 0.5–2× speed.
+- **Queues and playlists:** Select multiple songs for queue, playlist, and favorite actions. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.
 - **Resume listening:** Save your queue and position. Reopening restores playback paused.
 - **Lyrics:** Read plain lyrics, LRC, enhanced LRC word timing, common TTML timing, and millisecond ID3 SYLT. Follow or seek by line, adjust a saved per-track offset, and edit local lyric sidecars with conflict and unsaved-edit guards.
-- **Personalization:** Light, dark, and true-black OLED themes, seven accents, reduced motion, artwork visibility, fullscreen playback, and keyboard shortcuts.
-- **Metadata editing:** Edit standard and extended tags, embedded lyrics, and artwork in each file’s supported format. Saving validates a temporary copy before replacing the original; library identity and curation are retained.
+- **Personalization:** Refined Dark Studio, true-black OLED, and Crisp Light themes, seven accents, reduced motion, artwork visibility, fullscreen playback, and keyboard shortcuts.
+- **Metadata editing:** Edit standard and extended tags, embedded lyrics, and artwork in each file’s supported format, or batch-edit shared album tags. Saving validates a temporary copy before replacing the original; library identity and curation are retained.
 - **Sleep timer:** Choose 5–90 minutes, an optional final fade, and whether to finish the current track.
 - **Portable playlists:** Import UTF-8 M3U/M3U8 files and export playlists with relative paths, preserving order and repeated tracks.
 - **Library tools:** Recently played tracks, local folder covers, custom artist and playlist images, folder exclusions, and a minimum-duration filter.
-- **ReplayGain:** Optional track or album normalization with peak limiting.
+- **ReplayGain:** Offline EBU R128 track and album loudness scanning plus optional track or album normalization with peak limiting.
 - **Backup and restore:** Save playlists, favorites, play history, preferences, and custom artwork in a local curation archive. Review restores and map a moved music folder before merging.
-
-Supported formats are MP3, FLAC, PCM WAV, Ogg Vorbis, AAC/ADTS, and AAC or ALAC in M4A. WMA and Opus are not supported.
 
 ## Getting started
 
-1. Open the Windows shortcut after installation, or extract the portable ZIP and run `tremors-music.exe`. On Linux, run `tremors-music`.
+1. Open the Windows shortcut after installation, or extract the portable ZIP and run `mixdio.exe`. On Linux, run `mixdio`.
 2. Open **Music folders** and add a folder with the native picker or a typed path.
 3. Let the scan finish, then choose a track in Songs, Albums, or Artists.
 
@@ -71,9 +69,9 @@ Choose **OLED** in **Settings → Appearance** for true-black surfaces. **Reduce
 
 **Browse folders** opens the indexed directory tree; **Music folders** manages scan roots and non-destructive duration/folder filters. Scans prefer embedded covers, then `cover.jpg`, `cover.png`, `folder.jpg`, or `folder.png` beside the music. Use **Artwork** on artist and playlist pages for a local image override.
 
-Use **Select** above a song list for bulk queue, playlist, and favorite actions. Selection is scoped to the current page and clears on navigation or a new search. In **Settings → Sound**, EQ, preamp, balance, and speed changes apply during playback; ReplayGain mode applies when a track starts. Gapless preloading yields to the sleep timer.
+Use **Select** above a song list for bulk queue, playlist, and favorite actions. Selection is scoped to the current page and clears on navigation or a new search. In **Settings → DSP & EQ**, EQ, preamp, balance, crossfeed, and speed changes apply during playback; ReplayGain mode applies when a track starts. Gapless preloading yields to the sleep timer.
 
-Use **Settings → Backup & restore** for a `.tremors-backup` file. Restore adds playlists alongside existing ones, merges favorites and history without adding play counts twice, and optionally restores preferences. Scan your music first; map one original root to its new location if needed. Unmatched tracks are skipped and reported. Archives include local paths and custom images, exclude the music files, and are limited to 32 MiB.
+Use **Settings → Backup** for a `.mixdio-backup` file (legacy `.tremors-backup` archives are also accepted on restore). Restore adds playlists alongside existing ones, merges favorites and history without adding play counts twice, and optionally restores preferences. Scan your music first; map one original root to its new location if needed. Unmatched tracks are skipped and reported. Archives include local paths and custom images, exclude the music files, and are limited to 32 MiB.
 
 ### Keyboard shortcuts
 
@@ -110,21 +108,21 @@ Read [PRIVACY.md](PRIVACY.md) for stored data, local diagnostics, desktop integr
 
 ## Credits
 
-Tremors Music is built by [Tremors](https://github.com/qtremors) with Rust and native desktop tools. Thanks to the maintainers of:
+Mixdio is built by [Tremors](https://github.com/qtremors) with Rust and native desktop tools. Thanks to the maintainers of:
 
 - [Rust](https://www.rust-lang.org/), [GPUI Kit](https://docs.rs/gpui-kit/) and GPUI for the desktop application.
 - [SQLite](https://www.sqlite.org/) and [Rusqlite](https://docs.rs/rusqlite/) for local persistence.
-- [Rodio](https://docs.rs/rodio/), [Symphonia](https://docs.rs/symphonia/) and [CPAL](https://docs.rs/cpal/) for playback and decoding.
+- [Symphonia](https://docs.rs/symphonia/), [Rubato](https://docs.rs/rubato/), [ebur128](https://docs.rs/ebur128/) and [CPAL](https://docs.rs/cpal/) for playback, decoding, resampling, and loudness analysis.
 - [Lofty](https://docs.rs/lofty/), [Notify](https://docs.rs/notify/), [Souvlaki](https://docs.rs/souvlaki/) and [Serde](https://serde.rs/) for metadata, folder watching, media controls and state serialization.
 
 The website uses HTML, CSS, JavaScript, system fonts, and the project's own branding. Each dependency retains its own license. Matching source archives include dependency sources and notices; renderer and installer details are in the [third-party notices](DEVELOPMENT.md#third-party-notices).
 
 ## For developers
 
-The Rust workspace lives in `tremors-music-app/`, shared branding in `assets/`, and the static website in `docs/`. Architecture, setup, naming, builds, tests, distribution, and specialist documentation are described in [DEVELOPMENT.md](DEVELOPMENT.md).
+The Rust workspace lives in `mixdio-app/`, shared branding in `assets/`, and the static website in `docs/`. Architecture, setup, naming, builds, tests, distribution, and specialist documentation are described in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## License
 
-Tremors Music is licensed under [GNU GPL v3 only](LICENSE.md). That document includes the full license text. Distributed derivatives must preserve notices and provide corresponding source under the GPL.
+Mixdio is licensed under [GNU GPL v3 only](LICENSE.md). That document includes the full license text. Distributed derivatives must preserve notices and provide corresponding source under the GPL.
 
 <p align="center">Made by <a href="https://github.com/qtremors">Tremors</a></p>

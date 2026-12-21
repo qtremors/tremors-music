@@ -1,8 +1,8 @@
-# Tremors Music License
+# Mixdio License
 
 Copyright © 2025–2026 Tremors and contributors.
 
-Tremors Music is licensed under the **GNU General Public License, version 3 only (GPL-3.0-only)**. The complete, unmodified license text follows.
+Mixdio is licensed under the **GNU General Public License, version 3 only (GPL-3.0-only)**. The complete, unmodified license text follows.
 
 Third-party dependencies retain their own licenses. Renderer and installer attribution is in [DEVELOPMENT.md](DEVELOPMENT.md#third-party-notices); their original license texts remain with their sources and in distribution packages.
 
