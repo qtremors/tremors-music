@@ -1,5 +1,12 @@
 # Tremors Music Changelog
 
+## [0.1.7] - 2026-12-21
+
+- Redesigned the desktop shell into the Refined Dark Studio layout with an edge-to-edge 84 px bottom Now Playing dock (centered circular transport, wide seek bar, clickable gold/emerald Signal Path badge, DSP/EQ shortcut indicator, and right-aligned utility controls) plus a transient dismissible status bar.
+- Redesigned the 236 px sidebar with `Tremors STUDIO` branding, distinct iconography per section, a 3 px left primary accent rail, Smart Mixes above the fold, and lossless library telemetry footer.
+- Upgraded Album, Artist, Playlist, and Smart Mix headers into editorial hero cards with format summaries, album-wide `Edit album tags` and `Scan ReplayGain` actions, and streamlined the top search/action bar.
+- Aligned track tables with uppercase sticky column headers (`#`, `TITLE`, `ARTIST`, `ALBUM`, `FORMAT`, `TIME`), non-truncating Hi-Res gold and lossless format pills, per-track ReplayGain scan and CUE edit guards, studio Home quick cards (with Hi-Res Audio shortcut), max-width Music folders cards, and bottom-docked Fullscreen mode.
+
 ## [0.1.6] - 2026-12-21
 
 - Rebuilt Settings into a tabbed, max-width studio layout (`Audio Output`, `DSP & EQ`, `Playback`, `Library`, `Appearance`, `Backup`) with live DAC/interface selection, Shared vs. Exclusive output mode switching, Rubato Sinc resampler presets, and one-click offline EBU R128 ReplayGain album scanning.

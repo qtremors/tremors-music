@@ -11,9 +11,10 @@ impl MusicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = self.studio_palette();
         let columns = self.gallery_columns;
         let card_width =
-            ((f32::from(window.viewport_size().width) - 224. - 48. - (columns - 1) as f32 * 12.)
+            ((f32::from(window.viewport_size().width) - 236. - 48. - (columns - 1) as f32 * 12.)
                 / columns as f32)
                 .max(140.);
         let mut body = div()
@@ -28,24 +29,40 @@ impl MusicApp {
             .flex_col()
             .gap_6();
         let mut shortcuts = div().px_2().flex().gap_3();
-        for (label, subtitle, page, icon) in [
+        let hires_count = self.snapshot.songs.iter().filter(|s| s.is_hires()).count();
+        let hires_sub = if hires_count > 0 {
+            format!("{hires_count} hi-res masters")
+        } else {
+            "24-bit, >48 kHz & DSD".into()
+        };
+        for (label, subtitle, page, icon, is_gold) in [
+            (
+                "Hi-Res Audio",
+                hires_sub,
+                Page::SmartPlaylist("builtin:hires".into()),
+                IconName::Activity,
+                true,
+            ),
             (
                 "Favorites",
-                "Keep your favorites close",
+                "Keep your favorites close".into(),
                 Page::Favorites,
                 IconName::Heart,
+                false,
             ),
             (
                 "Most played",
-                "Back to your regulars",
+                "Back to your regulars".into(),
                 Page::MostPlayed,
                 IconName::TrendingUp,
+                false,
             ),
             (
                 "Playlists",
-                "A mix for every mood",
+                "A mix for every mood".into(),
                 Page::Playlists,
                 IconName::ListMusic,
+                false,
             ),
         ] {
             let focus = self.collection_focus(
@@ -72,8 +89,8 @@ impl MusicApp {
                     .flex_1()
                     .min_w_0()
                     .p_4()
-                    .rounded_lg()
-                    .bg(cx.theme().sidebar)
+                    .rounded_xl()
+                    .bg(palette.card)
                     .border_1()
                     .border_color(cx.theme().border)
                     .flex()
@@ -81,13 +98,32 @@ impl MusicApp {
                     .gap_3()
                     .cursor_pointer()
                     .hover(|d| d.bg(cx.theme().muted))
-                    .child(Icon::new(icon).size_6().text_color(cx.theme().primary))
+                    .child(
+                        div()
+                            .size(px(38.))
+                            .rounded_lg()
+                            .bg(if is_gold {
+                                palette.gold_bg
+                            } else {
+                                palette.pill
+                            })
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).size_5().text_color(if is_gold {
+                                palette.gold
+                            } else {
+                                cx.theme().primary
+                            })),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .child(
                                 div()
                                     .truncate()
+                                    .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(label),
                             )
@@ -206,7 +242,7 @@ impl MusicApp {
                 .border_color(cx.theme().border)
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Collected by you. Stored on your device. Ready whenever you are."),
+                .child("Collected by you. Stored on your device. Strictly offline."),
         )
         .track_scroll(&self.page_scroll)
         .vertical_scrollbar(&self.page_scroll)
@@ -218,6 +254,7 @@ impl MusicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = self.studio_palette();
         let mut body = div()
             .id("search-start")
             .flex_1()
@@ -226,100 +263,133 @@ impl MusicApp {
             .restrict_scroll_to_axis()
             .px_8()
             .pb_8()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Explore your library"),
-            );
-        for (label, description, page, icon) in [
-            (
-                "Albums",
-                "From the first track to the last",
-                Page::Albums,
-                IconName::Disc3,
-            ),
-            (
-                "Artists",
-                "The people behind your music",
-                Page::Artists,
-                IconName::Users,
-            ),
-            (
-                "Genres",
-                "Find the sound you are in the mood for",
-                Page::Genres,
-                IconName::Music,
-            ),
-            (
-                "Playlists",
-                "Your collection, your way",
-                Page::Playlists,
-                IconName::ListMusic,
-            ),
-        ] {
-            let focus = self.collection_focus(
-                &format!("search-start-{label}"),
-                scrolling::FocusTarget::Body(match label {
-                    "Albums" => 1,
-                    "Artists" => 2,
-                    "Genres" => 3,
-                    _ => 4,
-                }),
-                window,
-                cx,
-            );
-            let keyboard_page = page.clone();
-            body = body.child(
-                div()
-                    .id(SharedString::from(format!("search-start-{label}")))
-                    .track_focus(&focus)
-                    .tab_index(0)
-                    .key_context("CollectionCard")
-                    .role(gpui_kit::accesskit::Role::Button)
-                    .aria_label(label)
-                    .focus(|d| d.bg(cx.theme().muted))
-                    .on_action(
-                        cx.listener(move |this, _: &ActivateCollection, window, cx| {
-                            this.navigate(keyboard_page.clone(), window, cx)
-                        }),
-                    )
-                    .p_5()
-                    .rounded_lg()
-                    .bg(cx.theme().sidebar)
+            .child({
+                let mut inner = div()
+                    .w_full()
+                    .max_w(px(820.))
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap_4()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(cx.theme().muted))
-                    .child(Icon::new(icon).size_6().text_color(cx.theme().primary))
                     .child(
                         div()
-                            .flex_1()
+                            .p_4()
+                            .rounded_xl()
+                            .bg(palette.card)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
                             .child(
                                 div()
-                                    .text_lg()
+                                    .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(label),
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("AUDIOPHILE SEARCH FILTERS"),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(description),
+                                    .child("Combine text with filters: hires:true, lossless:true, dsd:true, cue:true, format:flac, rate>=96000, bits>=24, rg:missing, year>=2020"),
                             ),
                     )
-                    .child(Icon::new(IconName::ChevronRight))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(page.clone(), window, cx)
-                    })),
-            );
-        }
-        body.track_scroll(&self.page_scroll)
-            .vertical_scrollbar(&self.page_scroll)
-            .into_any_element()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Explore your library"),
+                    );
+                for (label, description, page, icon) in [
+                    (
+                        "Albums",
+                        "From the first track to the last",
+                        Page::Albums,
+                        IconName::Disc3,
+                    ),
+                    (
+                        "Artists",
+                        "The people behind your music",
+                        Page::Artists,
+                        IconName::Users,
+                    ),
+                    (
+                        "Genres",
+                        "Find the sound you are in the mood for",
+                        Page::Genres,
+                        IconName::Music,
+                    ),
+                    (
+                        "Playlists",
+                        "Your collection, your way",
+                        Page::Playlists,
+                        IconName::ListMusic,
+                    ),
+                ] {
+                    let focus = self.collection_focus(
+                        &format!("search-start-{label}"),
+                        scrolling::FocusTarget::Body(match label {
+                            "Albums" => 1,
+                            "Artists" => 2,
+                            "Genres" => 3,
+                            _ => 4,
+                        }),
+                        window,
+                        cx,
+                    );
+                    let keyboard_page = page.clone();
+                    inner = inner.child(
+                        div()
+                            .id(SharedString::from(format!("search-start-{label}")))
+                            .track_focus(&focus)
+                            .tab_index(0)
+                            .key_context("CollectionCard")
+                            .role(gpui_kit::accesskit::Role::Button)
+                            .aria_label(label)
+                            .focus(|d| d.bg(cx.theme().muted))
+                            .on_action(
+                                cx.listener(move |this, _: &ActivateCollection, window, cx| {
+                                    this.navigate(keyboard_page.clone(), window, cx)
+                                }),
+                            )
+                            .p_4()
+                            .rounded_xl()
+                            .bg(palette.card)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(cx.theme().muted))
+                            .child(Icon::new(icon).size_6().text_color(cx.theme().primary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(description),
+                                    ),
+                            )
+                            .child(Icon::new(IconName::ChevronRight))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.navigate(page.clone(), window, cx)
+                            })),
+                    );
+                }
+                inner
+            });
+        body = body
+            .track_scroll(&self.page_scroll)
+            .vertical_scrollbar(&self.page_scroll);
+        body.into_any_element()
     }
 }

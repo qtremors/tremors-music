@@ -8033,7 +8033,7 @@ dependencies = [
 
 [[package]]
 name = "tremors-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "ape-decoder",
@@ -8063,7 +8063,7 @@ dependencies = [
 
 [[package]]
 name = "tremors-music"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "embed-resource",

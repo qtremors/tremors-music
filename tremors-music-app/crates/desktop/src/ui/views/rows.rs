@@ -112,16 +112,17 @@ impl MusicApp {
                 } else {
                     self.queue.current().is_some_and(|s| s.id == id)
                 };
+                let palette = self.studio_palette();
                 let mut row = div()
                     .id(("track", index))
                     .w_full()
-                    .h(px(52.))
-                    .px_2()
+                    .h(px(50.))
+                    .px_3()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .rounded_md()
-                    .when(index.is_multiple_of(2), |s| s.bg(cx.theme().sidebar))
+                    .rounded_lg()
+                    .when(index.is_multiple_of(2) && !playing, |s| s.bg(palette.card))
                     .hover(|s| s.bg(cx.theme().muted))
                     .when(playing, |s| s.bg(cx.theme().muted));
                 row = row
@@ -144,11 +145,15 @@ impl MusicApp {
                         Button::new(("play-track", index))
                             .ghost()
                             .small()
-                            .w(px(36.))
+                            .w(px(34.))
                             .px_0()
                             .accessibility_label(format!("Play {}", song.title))
                             .when(playing, |b| {
-                                b.icon(Icon::new(IconName::Volume2).text_color(cx.theme().primary))
+                                b.icon(
+                                    Icon::new(IconName::Volume2)
+                                        .size_4()
+                                        .text_color(cx.theme().primary),
+                                )
                             })
                             .when(!playing, |b| {
                                 let number = if matches!(self.page, Page::Album(..)) {
@@ -239,7 +244,7 @@ impl MusicApp {
                                     .role(gpui_kit::accesskit::Role::Link)
                                     .aria_label(format!("Artist {}", song.artist))
                                     .focus(|d| d.text_color(cx.theme().primary))
-                                    .w(px(120.))
+                                    .w(px(140.))
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
@@ -267,7 +272,7 @@ impl MusicApp {
                                     .role(gpui_kit::accesskit::Role::Link)
                                     .aria_label(format!("Album {}", song.album))
                                     .focus(|d| d.text_color(cx.theme().primary))
-                                    .w(px(140.))
+                                    .w(px(150.))
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
@@ -295,6 +300,31 @@ impl MusicApp {
                             )
                         },
                     )
+                    .child({
+                        let badge = song.format_badge();
+                        let hires = song.is_hires();
+                        div()
+                            .w(px(112.))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_full()
+                                    .bg(if hires { palette.gold_bg } else { palette.pill })
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if hires {
+                                        palette.gold
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .truncate()
+                                    .child(badge),
+                            )
+                    })
                     .child(
                         div()
                             .w(px(40.))
@@ -473,6 +503,7 @@ impl MusicApp {
                             "Go to album",
                             "Go to artist",
                             "Edit metadata",
+                            "Scan ReplayGain",
                             "Track details",
                         ] {
                             let view = view.clone();
@@ -482,7 +513,19 @@ impl MusicApp {
                                     let _ = view.update(cx, |this, cx| {
                                         match label {
                                             "Edit metadata" => {
-                                                this.open_metadata(song.id, window, cx)
+                                                if song.is_cue_track() {
+                                                    this.status = "CUE tracks are defined by their .cue sheet and cannot be edited individually.".into();
+                                                } else {
+                                                    this.open_metadata(song.id, window, cx)
+                                                }
+                                            }
+                                            "Scan ReplayGain" => {
+                                                this.library.cancel.store(false, Ordering::Relaxed);
+                                                this.status = format!("Scanning ReplayGain for {}…", song.title);
+                                                this.send_library(LibraryCommand::ScanReplayGain {
+                                                    song_ids: vec![song.id],
+                                                    album_mode: false,
+                                                });
                                             }
                                             "Play next" => {
                                                 this.queue.play_next((*song).clone());
@@ -606,18 +649,20 @@ impl MusicApp {
                     .overflow_hidden()
                     .rounded_lg();
                 for row in 0..2 {
-                    collage =
-                        collage.child(div().flex().flex_1().min_h_0().children((0..2).map(
-                            |col| {
-                                div().flex_1().min_w_0().overflow_hidden().child(
-                                    collection_artwork(
-                                        covers.get(row * 2 + col).cloned().flatten(),
-                                        false,
-                                        cx,
-                                    ),
-                                )
-                            },
-                        )));
+                    collage = collage.child(div().flex().flex_1().min_h_0().children((0..2).map(
+                        |col| {
+                            let quadrant = row * 2 + col;
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(collage_tile(
+                                    covers.get(quadrant).cloned().flatten(),
+                                    quadrant,
+                                    cx,
+                                ))
+                        },
+                    )));
                 }
                 collage.into_any_element()
             } else {

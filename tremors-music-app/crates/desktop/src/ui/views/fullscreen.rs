@@ -12,7 +12,8 @@ impl MusicApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.immersive {
-            let cover_size = (f32::from(window.viewport_size().height) - 438.).clamp(160., 400.);
+            let palette = self.studio_palette();
+            let cover_size = (f32::from(window.viewport_size().height) - 420.).clamp(180., 380.);
             let player = self.render_player(cx);
             let cover = self.queue.current().and_then(|s| s.cover.clone());
             let title = self
@@ -25,13 +26,16 @@ impl MusicApp {
                 .current()
                 .map(|s| s.artist.clone())
                 .unwrap_or_default();
+            let badge = self
+                .queue
+                .current()
+                .map(|s| (s.format_badge(), s.is_hires()));
             Some(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(player)
                     .child(
                         div()
                             .flex_1()
@@ -46,7 +50,7 @@ impl MusicApp {
                                     .flex_col()
                                     .justify_center()
                                     .items_center()
-                                    .gap_5()
+                                    .gap_4()
                                     .child(cover_element(cover, cover_size, cx))
                                     .child(
                                         div()
@@ -66,9 +70,31 @@ impl MusicApp {
                                             .text_color(cx.theme().muted_foreground)
                                             .child(artist),
                                     )
+                                    .when_some(badge, |d, (text, hires)| {
+                                        d.child(
+                                            div()
+                                                .px_3()
+                                                .py_1()
+                                                .rounded_full()
+                                                .bg(if hires {
+                                                    palette.gold_bg
+                                                } else {
+                                                    palette.pill
+                                                })
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(if hires {
+                                                    palette.gold
+                                                } else {
+                                                    cx.theme().muted_foreground
+                                                })
+                                                .child(text),
+                                        )
+                                    })
                                     .child(
                                         Button::new("exit-fullscreen")
                                             .ghost()
+                                            .small()
                                             .label("Back to library")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.fullscreen(window, cx)
@@ -84,15 +110,7 @@ impl MusicApp {
                                     .child(self.render_lyrics(cx)),
                             ),
                     )
-                    .child(
-                        div()
-                            .px_8()
-                            .py_2()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.status.clone()),
-                    )
+                    .child(player)
                     .into_any_element(),
             )
         } else {

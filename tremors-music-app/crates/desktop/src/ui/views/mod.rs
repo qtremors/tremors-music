@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
-//! Desktop composition. Feature views live in sibling modules.
+//! Refined Dark Studio desktop composition: Sidebar + Main Canvas + Edge-to-Edge Bottom Now Playing Dock.
 
 mod filters;
 mod folders;
@@ -21,7 +21,7 @@ use super::*;
 
 impl Render for MusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.gallery_columns = ((f32::from(window.viewport_size().width) - 272.) / 192.)
+        self.gallery_columns = ((f32::from(window.viewport_size().width) - 284.) / 196.)
             .floor()
             .clamp(3., 6.) as usize;
         let overlay = self.render_overlay(window, cx);
@@ -47,57 +47,86 @@ impl Render for MusicApp {
             );
             let sidebar = self.render_sidebar(window, cx);
             let player = self.render_player(cx);
-            let chrome = div().flex_1().min_h_0().flex().child(sidebar).child(
+            let show_status = self.scanning
+                || self.rg_progress.is_some()
+                || !self.warnings.is_empty()
+                || (!self.status.is_empty()
+                    && self.status != "Your library is ready."
+                    && self.status != "Add a music folder to get started.");
+            let status_bar = show_status.then(|| {
+                div()
+                    .px_6()
+                    .py_1()
+                    .bg(self.studio_palette().card)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.status.clone()),
+                    )
+                    .when(self.scanning || self.rg_progress.is_some(), |d| {
+                        d.child(
+                            Button::new("status-cancel-scan")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.library.cancel.store(true, Ordering::Relaxed)
+                                })),
+                        )
+                    })
+                    .when(!self.warnings.is_empty(), |d| {
+                        d.child(
+                            Button::new("show-warnings")
+                                .ghost()
+                                .small()
+                                .label(format!("{} warnings", self.warnings.len()))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Folders, window, cx)
+                                })),
+                        )
+                    })
+                    .when(!self.scanning && self.rg_progress.is_none(), |d| {
+                        d.child(
+                            Button::new("dismiss-status")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::X).size_3())
+                                .accessibility_label("Dismiss notice")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.status.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+            });
+
+            let workspace = div().flex_1().min_h_0().flex().child(sidebar).child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(player)
+                    .bg(cx.theme().background)
                     .child(header)
                     .child(content)
-                    .child(
-                        div()
-                            .px_6()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(self.status.clone()),
-                            )
-                            .when(self.scanning, |d| {
-                                d.child(
-                                    Button::new("status-cancel-scan")
-                                        .ghost()
-                                        .small()
-                                        .label("Cancel")
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.library.cancel.store(true, Ordering::Relaxed)
-                                        })),
-                                )
-                            })
-                            .when(!self.warnings.is_empty(), |d| {
-                                d.child(
-                                    Button::new("show-warnings")
-                                        .ghost()
-                                        .small()
-                                        .label("View warnings")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.navigate(Page::Folders, window, cx)
-                                        })),
-                                )
-                            }),
-                    ),
+                    .children(status_bar),
             );
+            let chrome = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(workspace)
+                .child(player);
             (Some(chrome), None)
         };
 
@@ -166,51 +195,56 @@ impl Render for MusicApp {
                 this.previous();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if !matches!(
+                    this.page,
+                    Page::Metadata(_) | Page::BatchMetadata(_) | Page::LyricsEditor(_)
+                ) {
+                    this.search.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
-                this.set_volume(this.preferences.volume + 0.05, window, cx)
+                let next = (this.preferences.volume + 0.05).min(1.);
+                this.set_volume(next, window, cx);
+                this.persist_modes();
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
-                this.set_volume(this.preferences.volume - 0.05, window, cx)
+                let next = (this.preferences.volume - 0.05).max(0.);
+                this.set_volume(next, window, cx);
+                this.persist_modes();
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Mute, _, cx| this.mute(cx)))
             .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
-                this.seek_to(this.position + 10.);
+                this.seek_to((this.position + 10.).min(this.duration));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SeekBackward, _, cx| {
-                this.seek_to(this.position - 10.);
+                this.seek_to((this.position - 10.).max(0.));
                 cx.notify();
             }))
-            .on_action(
-                cx.listener(|this, _: &ShowQueue, window, cx| {
-                    this.navigate(Page::Queue, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ShowLyrics, window, cx| {
-                this.navigate(Page::Lyrics, window, cx)
+            .on_action(cx.listener(|this, _: &ShowQueue, window, cx| {
+                this.navigate(Page::Queue, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &Fullscreen, window, cx| this.fullscreen(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowLyrics, window, cx| {
+                this.navigate(Page::Lyrics, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Fullscreen, window, cx| {
+                this.fullscreen(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Back, window, cx| {
                 this.go_back(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                if this.metadata_busy() {
-                    return;
-                }
-                this.navigate(Page::Search, window, cx);
-                if this.page == Page::Search {
-                    this.search.update(cx, |input, cx| input.focus(window, cx));
-                }
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.overlay.is_some() {
                     this.close_overlay(window, cx);
-                    return;
-                }
-                if this.immersive {
+                } else if this.immersive {
                     this.fullscreen(window, cx);
+                } else if this.selection_mode {
+                    this.selection_mode = false;
+                    this.selected_songs.clear();
                 }
-                window.focus(&this.focus, cx);
                 cx.notify();
             }))
             .children(chrome)

@@ -17,6 +17,9 @@ impl MusicApp {
         if matches!(self.page, Page::Metadata(_)) {
             return self.render_metadata(cx);
         }
+        if matches!(self.page, Page::BatchMetadata(_)) {
+            return self.render_batch_metadata(cx);
+        }
         if self.page == Page::Settings {
             return self.render_settings(cx);
         }
@@ -27,7 +30,10 @@ impl MusicApp {
             return self.render_folders(cx);
         }
         if self.snapshot.songs.is_empty()
-            && !matches!(self.page, Page::Playlists | Page::Playlist(_))
+            && !matches!(
+                self.page,
+                Page::Playlists | Page::Playlist(_) | Page::SmartPlaylist(_)
+            )
         {
             if !self.snapshot.roots.is_empty()
                 && (self.preferences.minimum_duration > 0
@@ -43,7 +49,7 @@ impl MusicApp {
             }
             return self.render_empty(
                 "Your music belongs here",
-                "Add a music folder and bring your albums, artists, and favorite songs together.",
+                "Add a local music folder — FLAC, ALAC, WAV, AIFF, WavPack, APE, DSD, Opus, MP3, M4A, and CUE sheets all work offline.",
                 IconName::Music,
                 true,
                 cx,
@@ -63,8 +69,8 @@ impl MusicApp {
                     IconName::Heart,
                 ),
                 Page::Queue => (
-                    "A fresh start",
-                    "Play an album or add songs to your queue. They will appear here.",
+                    "Your queue is clear",
+                    "Play an album or add tracks to your queue. They will appear here.",
                     IconName::ListMusic,
                 ),
                 Page::Playlists => (
@@ -76,6 +82,11 @@ impl MusicApp {
                     "Your next great mix starts here",
                     "Browse Songs and use a track's menu to add it to this playlist.",
                     IconName::ListMusic,
+                ),
+                Page::SmartPlaylist(_) => (
+                    "No tracks match this smart mix",
+                    "Add matching audio files or adjust your smart mix query criteria.",
+                    IconName::AudioLines,
                 ),
                 Page::RecentlyPlayed => (
                     "Nothing played yet",
@@ -89,7 +100,7 @@ impl MusicApp {
                 ),
                 Page::Search => (
                     "No matches in your library",
-                    "Try another song, album, artist, or genre.",
+                    "Try another song, album, artist, or query like format:flac, hires:true, rate>=96000.",
                     IconName::Search,
                 ),
                 _ => (
@@ -119,7 +130,7 @@ impl MusicApp {
                 .div_ceil(columns),
                 move |range, window, cx| {
                     let width = ((f32::from(window.viewport_size().width)
-                        - 224.
+                        - 236.
                         - 64.
                         - (columns - 1) as f32 * 12.)
                         / columns as f32)
@@ -190,33 +201,36 @@ impl MusicApp {
             ) {
                 body = body.child(
                     div()
-                        .h(px(32.))
+                        .h(px(34.))
                         .flex_shrink_0()
-                        .px_2()
+                        .px_3()
+                        .mb_1()
                         .flex()
                         .items_center()
                         .gap_3()
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(cx.theme().muted_foreground)
                         .when(self.selection_mode, |d| d.child(div().w(px(16.))))
-                        .child(div().w(px(36.)).text_center().child("#"))
+                        .child(div().w(px(34.)).text_center().child("#"))
                         .when(self.preferences.show_artwork, |d| d.child(div().w(px(36.))))
-                        .child(div().flex_1().child("Title"))
+                        .child(div().flex_1().min_w_0().child("TITLE"))
                         .when(
                             !matches!(self.page, Page::Album(..) | Page::Queue | Page::Playlist(_)),
                             |d| {
-                                d.child(div().w(px(120.)).child("Artist"))
-                                    .child(div().w(px(140.)).child("Album"))
+                                d.child(div().w(px(140.)).child("ARTIST"))
+                                    .child(div().w(px(150.)).child("ALBUM"))
                             },
                         )
-                        .child(div().w(px(40.)).text_right().child("Time"))
+                        .child(div().w(px(112.)).text_right().child("FORMAT"))
+                        .child(div().w(px(40.)).text_right().child("TIME"))
                         .child(div().w(px(
                             if matches!(self.page, Page::Queue | Page::Playlist(_)) {
-                                168.
+                                172.
                             } else {
-                                60.
+                                74.
                             },
                         ))),
                 );
@@ -242,6 +256,7 @@ impl MusicApp {
         add_folder: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let palette = self.studio_palette();
         div()
             .flex_1()
             .min_h_0()
@@ -249,17 +264,19 @@ impl MusicApp {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_3()
+            .gap_4()
             .p_6()
             .child(
                 div()
-                    .size(px(72.))
-                    .rounded_xl()
-                    .bg(cx.theme().sidebar)
+                    .size(px(76.))
+                    .rounded_2xl()
+                    .bg(palette.card)
+                    .border_1()
+                    .border_color(cx.theme().border)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icon).size_12().text_color(cx.theme().primary)),
+                    .child(Icon::new(icon).size_10().text_color(cx.theme().primary)),
             )
             .child(
                 div()
@@ -269,7 +286,8 @@ impl MusicApp {
             )
             .child(
                 div()
-                    .max_w(px(400.))
+                    .max_w(px(440.))
+                    .text_sm()
                     .text_center()
                     .text_color(cx.theme().muted_foreground)
                     .child(description.to_owned()),
