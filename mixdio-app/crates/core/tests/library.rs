@@ -378,7 +378,7 @@ fn non_utf8_unix_paths_round_trip_without_colliding() {
         .unwrap();
     let songs = library.full_snapshot().unwrap().songs;
     assert_eq!(songs.len(), 2);
-    let paths: HashSet<_> = songs.into_iter().map(|s| s.path).collect();
+    let paths: HashSet<_> = songs.iter().map(|s| s.path.clone()).collect();
     assert!(paths.contains(&p1));
     assert!(paths.contains(&p2));
 }

@@ -344,11 +344,12 @@ impl MusicApp {
             Overlay::CreateSmartPlaylist => {
                 let query_val = self.smart_query.read(cx).value().to_string();
                 let name_val = self.smart_name.read(cx).value().to_string();
+                let smart = mixdio_core::smart::Query::parse(&query_val);
                 let match_count = self
                     .snapshot
                     .songs
                     .iter()
-                    .filter(|s| mixdio_core::smart::matches_query(s, &query_val))
+                    .filter(|s| smart.matches(s))
                     .count();
                 let mut chips = div().flex().flex_wrap().gap_2();
                 for (i, (label, expr)) in [

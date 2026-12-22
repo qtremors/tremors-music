@@ -51,6 +51,29 @@ pub struct Preferences {
     pub lyric_offsets: std::collections::BTreeMap<PathBuf, i32>,
     pub sort: SongSort,
     pub descending: bool,
+    pub album_sort: AlbumSort,
+    pub albums_descending: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlbumSort {
+    #[default]
+    Title,
+    Artist,
+    Year,
+    Added,
+}
+
+impl AlbumSort {
+    pub const ALL: [Self; 4] = [Self::Title, Self::Artist, Self::Year, Self::Added];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Artist => "Artist",
+            Self::Year => "Year",
+            Self::Added => "Date added",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +138,8 @@ impl Default for Preferences {
             lyric_offsets: Default::default(),
             sort: SongSort::Title,
             descending: false,
+            album_sort: AlbumSort::Title,
+            albums_descending: false,
         }
     }
 }
@@ -146,22 +171,56 @@ impl Preferences {
     }
 
     pub fn is_path_excluded(&self, path: &std::path::Path) -> bool {
-        self.excluded_folders.iter().any(|folder| {
+        self.filter().excludes(path)
+    }
+
+    /// Resolve the exclusion rules once, before checking many paths.
+    pub fn filter(&self) -> LibraryFilter {
+        let mut folders = Vec::new();
+        for folder in &self.excluded_folders {
             if folder.as_os_str().is_empty() {
-                return false;
-            }
-            if path_starts_with(path, folder) {
-                return true;
+                continue;
             }
             // Handle symlinked exclusion paths stored before canonicalization.
-            dunce::canonicalize(folder)
-                .ok()
-                .is_some_and(|canonical| path_starts_with(path, &canonical))
-        })
+            if let Ok(canonical) = dunce::canonicalize(folder)
+                && canonical != *folder
+            {
+                folders.push(canonical);
+            }
+            folders.push(folder.clone());
+        }
+        LibraryFilter {
+            folders,
+            minimum_duration: f64::from(self.minimum_duration),
+        }
     }
 
     pub fn includes(&self, song: &crate::model::Song) -> bool {
-        song.duration >= f64::from(self.minimum_duration) && !self.is_path_excluded(&song.path)
+        self.filter().includes(song)
+    }
+
+    /// Whether both sets of preferences show the same tracks.
+    pub fn same_filter(&self, other: &Self) -> bool {
+        self.minimum_duration == other.minimum_duration
+            && self.excluded_folders == other.excluded_folders
+    }
+}
+
+/// Resolved library filter rules.
+pub struct LibraryFilter {
+    folders: Vec<PathBuf>,
+    minimum_duration: f64,
+}
+
+impl LibraryFilter {
+    pub fn excludes(&self, path: &std::path::Path) -> bool {
+        self.folders
+            .iter()
+            .any(|folder| path_starts_with(path, folder))
+    }
+
+    pub fn includes(&self, song: &crate::model::Song) -> bool {
+        song.duration >= self.minimum_duration && !self.excludes(&song.path)
     }
 }
 

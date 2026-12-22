@@ -203,7 +203,7 @@ impl MusicApp {
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle();
-                this.rebuild();
+                this.queue_changed();
                 cx.notify();
             }));
 
@@ -235,7 +235,7 @@ impl MusicApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue.set_shuffle(!this.queue.shuffle);
                         this.persist_modes();
-                        this.rebuild();
+                        this.queue_changed();
                         cx.notify();
                     })),
             )

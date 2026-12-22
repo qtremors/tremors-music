@@ -40,6 +40,24 @@ impl MusicApp {
         self.saved_at = Instant::now();
     }
 
+    /// Save progress within the current track. Queue changes need `persist_queue`.
+    pub(in crate::ui) fn persist_position(&mut self) {
+        self.send_library(LibraryCommand::Position(self.position));
+        self.saved_at = Instant::now();
+    }
+
+    pub(in crate::ui) fn save_preferences(&mut self) {
+        self.preferences_changed = None;
+        self.preferences.shuffle = self.queue.shuffle;
+        self.preferences.repeat = self.queue.repeat;
+        self.send_library(LibraryCommand::Preferences(self.preferences.clone()));
+    }
+
+    /// Save shortly, combining bursts such as a held volume key. Shutdown saves any remainder.
+    pub(in crate::ui) fn save_preferences_soon(&mut self) {
+        self.preferences_changed.get_or_insert_with(Instant::now);
+    }
+
     pub(in crate::ui) fn load_current(&mut self) {
         self.load_current_at(0.);
     }
@@ -180,7 +198,7 @@ impl MusicApp {
             } else {
                 AudioCommand::Pause
             });
-            self.persist_queue();
+            self.persist_position();
         }
     }
 
@@ -191,7 +209,7 @@ impl MusicApp {
         if self.queue.next(false).is_some() {
             self.load_current();
         }
-        self.rebuild();
+        self.queue_changed();
     }
 
     pub(in crate::ui) fn previous(&mut self) {
@@ -203,18 +221,16 @@ impl MusicApp {
                 self.seek_to(0.);
             } else {
                 self.position = 0.;
-                self.persist_queue();
+                self.persist_position();
             }
         } else if self.queue.previous().is_some() {
             self.load_current();
         }
-        self.rebuild();
+        self.queue_changed();
     }
 
     pub(in crate::ui) fn persist_modes(&mut self) {
-        self.preferences.shuffle = self.queue.shuffle;
-        self.preferences.repeat = self.queue.repeat;
-        self.send_library(LibraryCommand::Preferences(self.preferences.clone()));
+        self.save_preferences();
         self.persist_queue();
     }
 
@@ -251,7 +267,7 @@ impl MusicApp {
             self.send_audio(AudioCommand::Seek(
                 Duration::try_from_secs_f64(target).unwrap_or_default(),
             ));
-            self.persist_queue();
+            self.persist_position();
         }
     }
 
@@ -271,7 +287,7 @@ impl MusicApp {
         self.volume.update(cx, |slider, cx| {
             slider.set_value(self.preferences.volume * 100., window, cx)
         });
-        self.persist_modes();
+        self.save_preferences_soon();
         cx.notify();
     }
 

@@ -23,7 +23,7 @@ impl MusicApp {
             self.queue.replace(self.visible_songs(), selected);
         }
         self.load_current();
-        self.rebuild();
+        self.queue_changed();
         cx.notify();
     }
 
@@ -446,7 +446,7 @@ impl MusicApp {
                                     this.queue
                                         .move_to(qindex, qindex.saturating_add_signed(delta));
                                     this.persist_queue();
-                                    this.rebuild();
+                                    this.queue_changed();
                                     cx.notify();
                                 })),
                         );
@@ -472,7 +472,7 @@ impl MusicApp {
                                     }
                                 }
                                 this.persist_queue();
-                                this.rebuild();
+                                this.queue_changed();
                                 cx.notify();
                             })),
                     );
@@ -495,7 +495,7 @@ impl MusicApp {
                                 if from != to {
                                     this.queue.move_to(from, to);
                                     this.persist_queue();
-                                    this.rebuild();
+                                    this.queue_changed();
                                 }
                             } else if let (Some((pl, entry)), Some((target_pl, target_entry))) =
                                 (drag.playlist, playlist)
@@ -563,15 +563,15 @@ impl MusicApp {
                                                 });
                                             }
                                             "Play next" => {
-                                                this.queue.play_next((*song).clone());
+                                                this.queue.play_next(Arc::clone(&song));
                                                 this.persist_queue();
                                                 this.status = "Added to play next.".into();
-                                                this.rebuild();
+                                                this.queue_changed();
                                             }
                                             "Add to queue" => {
-                                                this.queue.append((*song).clone());
+                                                this.queue.append(Arc::clone(&song));
                                                 this.persist_queue();
-                                                this.rebuild();
+                                                this.queue_changed();
                                             }
                                             "Favorite / unfavorite" => {
                                                 this.send_library(LibraryCommand::Favorite(song.id))
@@ -602,7 +602,7 @@ impl MusicApp {
                                                     {
                                                         this.queue.move_to(from, to);
                                                         this.persist_queue();
-                                                        this.rebuild();
+                                                        this.queue_changed();
                                                     }
                                                 } else if let Some((playlist, entry)) = playlist {
                                                     this.send_library(LibraryCommand::MoveEntry(
@@ -682,17 +682,12 @@ impl MusicApp {
             / self.gallery_columns as f32
             - 40.;
         let artwork = if let Page::Playlist(id) = page {
-            let covers: Vec<_> = self
+            let covers = self
                 .snapshot
-                .playlists
-                .iter()
-                .find(|pl| pl.id == id)
-                .into_iter()
-                .flat_map(|pl| &pl.entries)
-                .filter_map(|entry| self.snapshot.songs.iter().find(|s| s.id == entry.song_id))
-                .take(4)
-                .map(|s| s.cover.clone())
-                .collect();
+                .overview
+                .playlist_covers
+                .get(&id)
+                .map_or(&[][..], Vec::as_slice);
             if covers.len() > 1
                 && !self
                     .snapshot

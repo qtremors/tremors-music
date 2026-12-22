@@ -136,7 +136,7 @@ impl MusicApp {
                     SliderEvent::Release(SliderValue::Single(v)) => {
                         this.preferences.volume = *v / 100.;
                         this.muted = false;
-                        this.send_library(LibraryCommand::Preferences(this.preferences.clone()));
+                        this.save_preferences();
                     }
                     _ => {}
                 }
@@ -194,7 +194,7 @@ impl MusicApp {
             loaded: false,
             page: Page::Home,
             rows: Vec::new(),
-            home_sections: Vec::new(),
+            row_summary: Default::default(),
             artist_collections: Vec::new(),
             show_artist_albums: true,
             gallery_columns: 4,
@@ -239,6 +239,7 @@ impl MusicApp {
             overlay: None,
             history: Vec::new(),
             saved_at: Instant::now(),
+            preferences_changed: None,
             muted: false,
             immersive: false,
             right_drawer: None,
@@ -356,12 +357,21 @@ impl MusicApp {
                         };
                         self.initialized = true;
                     }
+                    // Settings saves and unchanged rescans return the same music. Keep the view.
+                    let previous = &self.snapshot.preferences;
+                    let next = &snapshot.preferences;
+                    if self.snapshot_revision > 0
+                        && snapshot.same_library(&self.snapshot)
+                        && previous.smart_playlists == next.smart_playlists
+                    {
+                        self.snapshot = snapshot;
+                        continue;
+                    }
                     let removed = self.queue.reconcile(&snapshot.songs);
                     if removed {
                         self.stop();
                     }
                     self.cache_lyrics();
-                    self.home_sections = home_sections(&snapshot);
                     self.snapshot = snapshot;
                     self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
                     if let Page::Playlist(id) = self.page
@@ -489,7 +499,7 @@ impl MusicApp {
                     {
                         self.stop();
                         self.expire_timer();
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     } else if self.prepared_next.as_ref().is_some_and(|next| {
                         next.token == track.token && next.song_id == track.song_id
@@ -510,7 +520,7 @@ impl MusicApp {
                         self.cache_lyrics();
                         self.persist_queue();
                         self.send_library(LibraryCommand::Played(track.song_id));
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     } else {
                         // The previous track finished in the audio thread, but the queue or repeat
@@ -522,7 +532,7 @@ impl MusicApp {
                         } else {
                             self.stop();
                         }
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     }
                 }
@@ -568,7 +578,7 @@ impl MusicApp {
                     } else if self.queue.next(true).is_some() {
                         self.load_current();
                     }
-                    self.rebuild();
+                    self.queue_changed();
                     changed = true;
                 }
                 AudioEvent::Error {
@@ -651,10 +661,10 @@ impl MusicApp {
                 }
                 _ => {}
             }
-            self.rebuild();
+            self.queue_changed();
             changed = true;
         }
-        let song = self.queue.current();
+        let song = self.queue.current().map(Arc::as_ref);
         let revision = song.map(crate::media::revision);
         if let Some(media) = &mut self.media {
             if revision != self.media_revision {
@@ -673,7 +683,13 @@ impl MusicApp {
         }
         if self.initialized && self.is_playing && self.saved_at.elapsed() >= Duration::from_secs(5)
         {
-            self.persist_queue();
+            self.persist_position();
+        }
+        if self
+            .preferences_changed
+            .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+        {
+            self.save_preferences();
         }
         if self.page == Page::Lyrics || self.immersive {
             let active = active_line(&self.lyric_lines, self.lyric_position());

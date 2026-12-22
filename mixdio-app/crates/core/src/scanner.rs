@@ -8,6 +8,7 @@ use lofty::{
     tag::Accessor,
 };
 use std::{
+    borrow::Borrow,
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
@@ -48,14 +49,14 @@ pub fn scan(
     cancel: &AtomicBool,
     progress: impl FnMut(ScanProgress),
 ) -> Result<ScanResult> {
-    scan_cached(root, covers, cancel, &[], progress)
+    scan_cached::<Song>(root, covers, cancel, &[], progress)
 }
 
-pub fn scan_cached(
+pub fn scan_cached<S: Borrow<Song>>(
     root: &Path,
     covers: &Path,
     cancel: &AtomicBool,
-    existing: &[Song],
+    existing: &[S],
     progress: impl FnMut(ScanProgress),
 ) -> Result<ScanResult> {
     scan_cached_filtered(
@@ -68,15 +69,19 @@ pub fn scan_cached(
     )
 }
 
-pub fn scan_cached_filtered(
+pub fn scan_cached_filtered<S: Borrow<Song>>(
     root: &Path,
     covers: &Path,
     cancel: &AtomicBool,
-    existing: &[Song],
+    existing: &[S],
     preferences: &crate::settings::Preferences,
     mut progress: impl FnMut(ScanProgress),
 ) -> Result<ScanResult> {
-    let existing: HashMap<_, _> = existing.iter().map(|s| (s.path.as_path(), s)).collect();
+    let existing: HashMap<_, _> = existing
+        .iter()
+        .map(|s| s.borrow())
+        .map(|s: &Song| (s.path.as_path(), s))
+        .collect();
     if !root.is_dir() {
         bail!("Music folder is unavailable: {}", root.display());
     }
@@ -91,6 +96,7 @@ pub fn scan_cached_filtered(
         can_prune: true,
         cancelled: false,
     };
+    let filter = preferences.filter();
     let mut status = ScanProgress::default();
     let mut dir_art_cache: HashMap<PathBuf, u64> = HashMap::new();
     let mut regular_files = Vec::new();
@@ -99,7 +105,7 @@ pub fn scan_cached_filtered(
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| !preferences.is_path_excluded(entry.path()))
+        .filter_entry(|entry| !filter.excludes(entry.path()))
     {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
@@ -758,12 +764,12 @@ pub fn fingerprint(path: &Path) -> (u64, u64, u64) {
     (size, modified, sidecar)
 }
 
-pub fn cleanup_covers(covers: &Path, songs: &[Song]) -> Result<usize> {
+pub fn cleanup_covers<S: Borrow<Song>>(covers: &Path, songs: &[S]) -> Result<usize> {
     // Match by filename inside the covers directory so relative/symlinked MIXDIO_DATA_DIR
     // path form changes never purge referenced cache files.
     let used_names: HashSet<_> = songs
         .iter()
-        .filter_map(|s| s.cover.as_ref())
+        .filter_map(|s| s.borrow().cover.as_ref())
         .filter_map(|p| p.file_name())
         .map(|n| n.to_os_string())
         .collect();

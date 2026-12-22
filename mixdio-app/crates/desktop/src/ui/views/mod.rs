@@ -77,7 +77,7 @@ impl MusicApp {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.queue.select(index);
                 this.load_current();
-                this.rebuild();
+                this.queue_changed();
                 cx.notify();
             }))
             .into_any_element()
@@ -290,7 +290,7 @@ impl MusicApp {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.queue.clear();
                                     this.stop();
-                                    this.rebuild();
+                                    this.queue_changed();
                                     cx.notify();
                                 })),
                         );
@@ -601,7 +601,7 @@ impl Render for MusicApp {
                     && window.focused(cx).as_ref() == Some(&this.focus)
                 {
                     this.toggle();
-                    this.rebuild();
+                    this.queue_changed();
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -625,7 +625,7 @@ impl Render for MusicApp {
             }))
             .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
                 this.toggle();
-                this.rebuild();
+                this.queue_changed();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
@@ -647,13 +647,11 @@ impl Render for MusicApp {
             .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
                 let next = (this.preferences.volume + 0.05).min(1.);
                 this.set_volume(next, window, cx);
-                this.persist_modes();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
                 let next = (this.preferences.volume - 0.05).max(0.);
                 this.set_volume(next, window, cx);
-                this.persist_modes();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Mute, _, cx| this.mute(cx)))

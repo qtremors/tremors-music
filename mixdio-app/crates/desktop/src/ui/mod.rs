@@ -37,15 +37,14 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use mixdio_core::{
     browsing::{
-        BrowsePage as Page, BrowseRow as Row, HomeSection, artist_albums, build_rows,
-        home_sections, song_index, visible_songs,
+        BrowsePage as Page, BrowseRow as Row, artist_albums, build_rows, song_index, visible_songs,
     },
     lyrics::{active_line, parse_lrc},
     model::{Snapshot, Song, count_label, duration_label},
     playback::{self as audio, AudioCommand, AudioEvent, AudioHandle},
     queue::Queue,
     service::{self, LibraryCommand, LibraryEvent, LibraryHandle},
-    settings::{AppPaths, Preferences, RepeatMode, SongSort},
+    settings::{AlbumSort, AppPaths, Preferences, RepeatMode, SongSort},
 };
 use std::{
     path::PathBuf,
@@ -200,7 +199,7 @@ struct MusicApp {
     loaded: bool,
     page: Page,
     rows: Vec<Row>,
-    home_sections: Vec<HomeSection>,
+    row_summary: browsing::RowSummary,
     artist_collections: Vec<Row>,
     show_artist_albums: bool,
     gallery_columns: usize,
@@ -245,6 +244,8 @@ struct MusicApp {
     overlay: Option<Overlay>,
     history: Vec<Page>,
     saved_at: Instant,
+    /// When unsaved preference changes began, such as while a volume key repeats.
+    preferences_changed: Option<Instant>,
     muted: bool,
     immersive: bool,
     right_drawer: Option<RightDrawer>,

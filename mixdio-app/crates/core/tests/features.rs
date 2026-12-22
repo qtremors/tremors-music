@@ -22,6 +22,11 @@ fn song(id: i64) -> Song {
     }
 }
 
+/// Snapshots and queues share songs.
+fn shared(songs: impl IntoIterator<Item = Song>) -> Vec<std::sync::Arc<Song>> {
+    songs.into_iter().map(Into::into).collect()
+}
+
 #[test]
 fn play_next_and_reordering_preserve_current_duplicate_identity() {
     let mut q = Queue::default();
@@ -50,7 +55,10 @@ fn saved_shuffle_restores_exact_order_position_and_duplicates() {
     let saved: QueueState = serde_json::from_str(&serialized).unwrap();
     let mut restored = Queue::default();
     restored.shuffle = true;
-    assert_eq!(restored.restore(&saved, &[song(1), song(2), song(3)]), 22.5);
+    assert_eq!(
+        restored.restore(&saved, &shared([song(1), song(2), song(3)])),
+        22.5
+    );
     assert_eq!(restored.current_index(), q.current_index());
     assert_eq!(restored.ordered(), q.ordered());
     restored.set_shuffle(false);
@@ -67,20 +75,20 @@ fn missing_and_corrupt_session_entries_cannot_select_the_wrong_song() {
         position: 15.,
     };
     let mut q = Queue::default();
-    assert_eq!(q.restore(&saved, &[song(1)]), 15.);
+    assert_eq!(q.restore(&saved, &shared([song(1)])), 15.);
     assert_eq!(q.current_index(), Some(1));
     let missing = QueueState {
         cursor: Some(1),
         ..saved.clone()
     };
-    assert_eq!(q.restore(&missing, &[song(1)]), 0.);
+    assert_eq!(q.restore(&missing, &shared([song(1)])), 0.);
     assert!(q.current().is_none());
     let corrupt = QueueState {
         order: vec![900, 900],
         position: f64::NAN,
         ..saved
     };
-    assert_eq!(q.restore(&corrupt, &[song(1), song(2)]), 0.);
+    assert_eq!(q.restore(&corrupt, &shared([song(1), song(2)])), 0.);
     assert_eq!(q.len(), 3);
 }
 
@@ -195,7 +203,7 @@ fn sort_and_search_prioritize_exact_titles_and_support_numeric_fields() {
     b.title = "Blue sky".into();
     b.year = Some(2024);
     assert!(search_rank(&a, "Blue") < search_rank(&b, "Blue"));
-    let mut songs = vec![a, b];
+    let mut songs = shared([a, b]);
     sort_songs(&mut songs, SongSort::Year, true);
     assert_eq!(songs[0].id, 2);
 }
@@ -335,7 +343,7 @@ fn library_refresh_updates_metadata_and_preserves_current_duplicate() {
     queue.replace(vec![song(1), song(2), song(1), song(3)], 2);
     let mut updated = song(1);
     updated.title = "Updated title".into();
-    assert!(!queue.reconcile(&[updated.clone()]));
+    assert!(!queue.reconcile(&shared([updated.clone()])));
     assert_eq!(queue.current_index(), Some(1));
     assert_eq!(queue.current().unwrap().title, "Updated title");
     assert_eq!(queue.len(), 2);
