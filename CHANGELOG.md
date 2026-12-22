@@ -5,6 +5,7 @@
 - Made scanning several times faster by reading files in parallel. New music appears while a scan runs, progress shows how many files remain, and cancelling keeps the tracks already read.
 - Added album sorting by title, artist, year, or date added. Library lists now ignore letter case and order numbers by value, so "Volume 2" comes before "Volume 10".
 - Stopped volume changes, favorites, playlist edits, and settings from reloading the whole library, and made search, sorting, and large queues faster.
+- Made the side-panel lyrics scroll with the song. Scrolling away pauses following until the current line is back in view.
 - Reduced processor use during playback by redrawing only when the clock, seek bar, or lyrics visibly change.
 - Fixed song titles disappearing from track tables when the side panel was open or the window was small. Artist, album, format, and move columns now fold away as space runs out, with artist and album shown under the title, and table headers line up with their columns.
 - Limited artwork memory. Covers are decoded at the size they are shown and released after they leave the screen, so browsing a large album grid no longer keeps every cover in memory.

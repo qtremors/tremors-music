@@ -33,6 +33,36 @@ impl MusicApp {
         self.lyrics_source = source;
         self.lyric_index = None;
         self.lyric_follow = true;
+        self.drawer_line = None;
+        self.drawer_scroll.set_offset(Default::default());
+    }
+
+    /// Keep the current line in view in the side panel, unless the listener scrolled it away.
+    /// Returns whether the highlighted line changed.
+    pub(in crate::ui) fn follow_drawer_lyrics(&mut self) -> bool {
+        /// Earlier lines kept above the current one.
+        const CONTEXT: usize = 4;
+        if self.right_drawer != Some(RightDrawer::Lyrics) {
+            self.drawer_line = None;
+            return false;
+        }
+        let active = active_line(&self.lyric_lines, self.lyric_position());
+        if active == self.drawer_line {
+            return false;
+        }
+        let following = self.drawer_line.is_none_or(|line| {
+            let view = self.drawer_scroll.bounds();
+            let scrolled = self.drawer_scroll.offset().y;
+            self.drawer_scroll.bounds_for_item(line).is_none_or(|line| {
+                line.bottom() + scrolled > view.top() && line.top() + scrolled < view.bottom()
+            })
+        });
+        if following && let Some(line) = active {
+            self.drawer_scroll
+                .scroll_to_top_of_item(line.saturating_sub(CONTEXT));
+        }
+        self.drawer_line = active;
+        true
     }
 
     pub(in crate::ui) fn persist_queue(&mut self) {

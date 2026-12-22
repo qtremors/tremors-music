@@ -245,6 +245,7 @@ impl MusicApp {
             immersive: false,
             right_drawer: None,
             drawer_scroll: ScrollHandle::new(),
+            drawer_line: None,
             drawer_queue_scroll: UniformListScrollHandle::new(),
             drawer_position: None,
             cover_palette_cache: std::collections::HashMap::new(),
@@ -708,12 +709,16 @@ impl MusicApp {
                 changed = true;
             }
         }
+        changed |= self.follow_drawer_lyrics();
         // Positions arrive ten times a second, but most move the seek bar by less than a pixel.
-        // Repaint for them only when the clock or bar looks different, or while lyrics follow.
-        let following = (self.page == Page::Lyrics || self.immersive)
-            && !self.lyric_lines.is_empty()
-            && self.position != self.painted_position;
-        if following || self.position as u64 != self.painted_position as u64 {
+        // Repaint for them only when the clock or bar looks different, or while words light up.
+        let timed_words = (self.page == Page::Lyrics || self.immersive)
+            && self.position != self.painted_position
+            && self
+                .lyric_index
+                .and_then(|index| self.lyric_lines.get(index))
+                .is_some_and(|line| !line.words.is_empty());
+        if timed_words || self.position as u64 != self.painted_position as u64 {
             changed = true;
         }
         if !self.seeking {

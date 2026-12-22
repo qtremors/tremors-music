@@ -252,6 +252,8 @@ struct MusicApp {
     immersive: bool,
     right_drawer: Option<RightDrawer>,
     drawer_scroll: ScrollHandle,
+    /// Lyric line last followed by the side panel.
+    drawer_line: Option<usize>,
     drawer_queue_scroll: UniformListScrollHandle,
     drawer_position: Option<usize>,
     /// Artwork accents as raw HSL. `None` while pending or when a cover has no clear colour.
