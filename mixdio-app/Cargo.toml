@@ -23,5 +23,27 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
+# Decoding artwork and tags dominates scanning, so favor speed over size there.
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.lofty]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.mixdio-core]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
 [patch.crates-io]
 gpui-pre-windows = { path = "third-party/gpui-pre-windows" }

@@ -244,6 +244,8 @@ struct MusicApp {
     overlay: Option<Overlay>,
     history: Vec<Page>,
     saved_at: Instant,
+    /// Playback position shown by the last repaint it caused.
+    painted_position: f64,
     /// When unsaved preference changes began, such as while a volume key repeats.
     preferences_changed: Option<Instant>,
     muted: bool,

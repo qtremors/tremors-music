@@ -411,3 +411,78 @@ fn replace_root_preserves_metadata_and_remaps_exclusions_and_offsets() {
     assert_eq!(after.preferences.excluded_folders, vec![new.join("Hidden")]);
     assert_eq!(after.preferences.lyric_offsets[&new.join("song.wav")], 250);
 }
+
+#[test]
+fn scans_hand_over_tracks_in_batches_and_keep_them_when_cancelled() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("music");
+    std::fs::create_dir(&root).unwrap();
+    wav(&root.join("000.wav"));
+    for index in 1..450 {
+        std::fs::copy(root.join("000.wav"), root.join(format!("{index:03}.wav"))).unwrap();
+    }
+    std::fs::write(root.join("broken.flac"), b"not audio").unwrap();
+    let scan = |cancel_after: usize| {
+        let cancel = AtomicBool::new(false);
+        let mut batches = Vec::new();
+        let mut last = scanner::ScanProgress::default();
+        let result = scanner::scan_batched::<Song>(
+            &root,
+            &temp.path().join("covers"),
+            &cancel,
+            &[],
+            &Preferences::default(),
+            |p| last = p,
+            |batch| {
+                batches.push(batch);
+                cancel.store(batches.len() >= cancel_after, Ordering::Relaxed);
+                Ok(())
+            },
+        )
+        .unwrap();
+        (result, batches, last)
+    };
+
+    let (result, batches, last) = scan(usize::MAX);
+    assert!(!result.cancelled && result.can_prune);
+    assert_eq!(result.warnings.len(), 1);
+    assert_eq!(result.seen.len(), 451);
+    assert!(batches.len() > 1);
+    let paths: HashSet<_> = batches.iter().flatten().map(|s| &s.path).collect();
+    assert_eq!(paths.len(), 450);
+    assert_eq!(
+        (last.total, last.discovered, last.imported),
+        (451, 451, 450)
+    );
+
+    let (result, batches, _) = scan(1);
+    assert!(result.cancelled);
+    let read = batches.iter().flatten().count();
+    assert!((200..450).contains(&read), "{read}");
+}
+
+#[test]
+fn a_failed_save_stops_the_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("music");
+    std::fs::create_dir(&root).unwrap();
+    wav(&root.join("000.wav"));
+    for index in 1..300 {
+        std::fs::copy(root.join("000.wav"), root.join(format!("{index:03}.wav"))).unwrap();
+    }
+    let mut saves = 0;
+    let result = scanner::scan_batched::<Song>(
+        &root,
+        &temp.path().join("covers"),
+        &AtomicBool::new(false),
+        &[],
+        &Preferences::default(),
+        |_| {},
+        |_| {
+            saves += 1;
+            anyhow::bail!("disk full")
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(saves, 1);
+}

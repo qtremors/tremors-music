@@ -239,6 +239,7 @@ impl MusicApp {
             overlay: None,
             history: Vec::new(),
             saved_at: Instant::now(),
+            painted_position: 0.,
             preferences_changed: None,
             muted: false,
             immersive: false,
@@ -391,8 +392,11 @@ impl MusicApp {
                 }
                 LibraryEvent::ScanProgress(p) => {
                     self.status = format!(
-                        "Scanning: {} tracks read · {} skipped · {}",
-                        p.imported, p.skipped, p.current
+                        "Scanning: {} of {} · {} new · {}",
+                        p.discovered,
+                        p.total.max(p.discovered),
+                        p.imported,
+                        p.current
                     )
                 }
                 LibraryEvent::ScanFinished { message, warnings } => {
@@ -556,14 +560,12 @@ impl MusicApp {
                     position,
                     paused,
                 } if generation == self.generation && !self.ended => {
-                    let previous_position = self.position;
                     let previous_playing = self.is_playing;
                     if !self.seeking {
                         self.position = position.as_secs_f64();
                     }
                     self.is_playing = !paused;
-                    changed |=
-                        self.position != previous_position || self.is_playing != previous_playing;
+                    changed |= self.is_playing != previous_playing;
                 }
                 AudioEvent::Finished { generation } if generation == self.generation => {
                     self.is_playing = false;
@@ -706,6 +708,14 @@ impl MusicApp {
                 changed = true;
             }
         }
+        // Positions arrive ten times a second, but most move the seek bar by less than a pixel.
+        // Repaint for them only when the clock or bar looks different, or while lyrics follow.
+        let following = (self.page == Page::Lyrics || self.immersive)
+            && !self.lyric_lines.is_empty()
+            && self.position != self.painted_position;
+        if following || self.position as u64 != self.painted_position as u64 {
+            changed = true;
+        }
         if !self.seeking {
             let percent = if self.duration > 0. {
                 ((self.position / self.duration) * 100.).clamp(0., 100.) as f32
@@ -716,13 +726,14 @@ impl MusicApp {
                 SliderValue::Single(v) => v,
                 SliderValue::Range(v, _) => v,
             };
-            if changed || (current_percent - percent).abs() > 0.05 {
+            if changed || (current_percent - percent).abs() > 0.2 {
                 self.seek
                     .update(cx, |slider, cx| slider.set_value(percent, window, cx));
                 changed = true;
             }
         }
         if changed {
+            self.painted_position = self.position;
             cx.notify();
         }
     }

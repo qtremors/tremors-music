@@ -1,6 +1,6 @@
 # Mixdio Task Backlog
 
-> **Version:** 0.1.8 (`ag-dev`) | **Last Updated:** 2026-12-21
+> **Version:** 0.1.9 (`ag-dev`) | **Last Updated:** 2026-12-22
 
 Tracked findings and four release checks. Existing task IDs are retained for reference; newly audited `ag-dev` and pre-existing findings are organized by subsystem and severity.
 
@@ -10,7 +10,7 @@ Code paths are relative to `mixdio-app/`. See [DEVELOPMENT.md](DEVELOPMENT.md#ve
 
 - [ ] Check Windows rendering, display scaling, physical audio, SMTC, and installer install/upgrade/uninstall behavior.
 - [ ] Check Linux physical audio, hardware rendering, Wayland, and native folder-picker portals.
-- [ ] Measure startup, scanning, search/sort, scrolling, CPU, and peak memory with a large real library. Profile `browsing::build_rows`, full library snapshots, and `Queue::reconcile` before optimizing.
+- [ ] Measure startup, scanning, search/sort, scrolling, CPU, and peak memory with a large real library. Synthetic 10,000 and 50,000 track results are recorded in [DEVELOPMENT.md](DEVELOPMENT.md#verification).
 - [ ] After verification, produce and publish matching binaries, corresponding source, and checksums.
 
 ## Audio playback and DSP
