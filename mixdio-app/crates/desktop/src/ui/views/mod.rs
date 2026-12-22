@@ -20,10 +20,73 @@ mod sidebar;
 use super::*;
 
 impl MusicApp {
+    fn render_drawer_track(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(song) = self.queue.get(index) else {
+            return div().into_any_element();
+        };
+        let palette = self.studio_palette();
+        let is_playing = self.queue.current_index() == Some(index);
+        div()
+            .id(("drawer-q-item", index))
+            .w_full()
+            .h(px(54.))
+            .px_2()
+            .rounded_xl()
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(is_playing, |d| d.bg(cx.theme().primary.opacity(0.15)))
+            .when(!is_playing, |d| d.hover(|h| h.bg(palette.card_high)))
+            .child(cover_element(song.cover.clone(), 38., cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(if is_playing {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .when(is_playing, |d| d.text_color(cx.theme().primary))
+                            .child(song.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(song.artist.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(duration_label(song.duration)),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.queue.select(index);
+                this.load_current();
+                this.rebuild();
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
     fn render_right_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.right_drawer?;
         let palette = self.studio_palette();
-        let active_tint = self.active_artwork_tint();
+        let active_tint = self.active_artwork_tint(cx);
         let light = self.preferences.light_theme;
 
         let header = div()
@@ -112,11 +175,10 @@ impl MusicApp {
             RightDrawer::Queue => {
                 let current_idx = self.queue.current_index();
                 let mut list_col = div()
-                    .id("drawer-queue-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
                     .p_4()
+                    .pb_0()
                     .flex()
                     .flex_col()
                     .gap_3();
@@ -173,8 +235,7 @@ impl MusicApp {
                     list_col = list_col.child(now_card);
                 }
 
-                let entries = self.queue.ordered();
-                if entries.is_empty() {
+                if self.queue.is_empty() {
                     list_col = list_col.child(
                         div()
                             .py_12()
@@ -217,7 +278,7 @@ impl MusicApp {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!(
                                     "UP NEXT · {}",
-                                    count_label(entries.len(), "track")
+                                    count_label(self.queue.len(), "track")
                                 )),
                         )
                         .child(
@@ -235,72 +296,36 @@ impl MusicApp {
                         );
                     list_col = list_col.child(up_next_header);
 
-                    let mut items = div().flex().flex_col().gap_1();
-                    for (qidx, song) in entries.into_iter().enumerate() {
-                        let is_playing = current_idx == Some(qidx);
-                        items = items.child(
-                            div()
-                                .id(("drawer-q-item", qidx))
-                                .px_2()
-                                .py_2()
-                                .rounded_xl()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .when(is_playing, |d| d.bg(cx.theme().primary.opacity(0.15)))
-                                .when(!is_playing, |d| d.hover(|h| h.bg(palette.card_high)))
-                                .child(cover_element(song.cover.clone(), 38., cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .font_weight(if is_playing {
-                                                    FontWeight::BOLD
-                                                } else {
-                                                    FontWeight::MEDIUM
-                                                })
-                                                .when(is_playing, |d| {
-                                                    d.text_color(cx.theme().primary)
-                                                })
-                                                .child(song.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(song.artist.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(duration_label(song.duration)),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.queue.select(qidx);
-                                    this.load_current();
-                                    this.rebuild();
-                                    cx.notify();
-                                })),
-                        );
+                    // Follow the playing track without fighting manual scrolling.
+                    if self.drawer_position != current_idx {
+                        self.drawer_position = current_idx;
+                        if let Some(index) = current_idx {
+                            self.drawer_queue_scroll
+                                .scroll_to_item(index, ScrollStrategy::Center);
+                        }
                     }
-                    list_col = list_col.child(items);
+                    let view = cx.entity().downgrade();
+                    let items =
+                        uniform_list("drawer-queue", self.queue.len(), move |range, _, cx| {
+                            view.update(cx, |this, cx| {
+                                range
+                                    .map(|index| this.render_drawer_track(index, cx))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default()
+                        })
+                        .track_scroll(&self.drawer_queue_scroll)
+                        .size_full();
+                    list_col = list_col.child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(items)
+                            .child(Scrollbar::vertical(&self.drawer_queue_scroll)),
+                    );
                 }
-                list_col
-                    .track_scroll(&self.drawer_scroll)
-                    .vertical_scrollbar(&self.drawer_scroll)
-                    .into_any_element()
+                list_col.into_any_element()
             }
             RightDrawer::Lyrics => {
                 let synced = !self.lyric_lines.is_empty();
@@ -400,7 +425,7 @@ impl MusicApp {
 
         Some(
             div()
-                .w(px(320.))
+                .w(px(columns::DRAWER_WIDTH))
                 .flex_shrink_0()
                 .h_full()
                 .bg(palette.card)
@@ -417,12 +442,16 @@ impl MusicApp {
 
 impl Render for MusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drawer_w = if self.right_drawer.is_some() {
-            320.
-        } else {
-            0.
-        };
-        self.gallery_columns = ((f32::from(window.viewport_size().width) - 284. - drawer_w) / 196.)
+        covers::begin_frame(cx);
+        if self.right_drawer != Some(RightDrawer::Queue) {
+            // Reopening the panel starts at the playing track.
+            self.drawer_position = None;
+        }
+        self.gallery_columns = ((f32::from(window.viewport_size().width)
+            - columns::SIDEBAR_WIDTH
+            - 48.
+            - self.drawer_width())
+            / 196.)
             .floor()
             .clamp(3., 6.) as usize;
         let overlay = self.render_overlay(window, cx);

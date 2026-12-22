@@ -4439,11 +4439,12 @@ dependencies = [
 
 [[package]]
 name = "mixdio"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "embed-resource",
  "gpui-kit",
+ "image",
  "log",
  "mixdio-core",
  "raw-window-handle",
@@ -4454,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "mixdio-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "ape-decoder",

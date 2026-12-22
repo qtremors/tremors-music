@@ -14,7 +14,7 @@ impl MusicApp {
         if self.immersive {
             let palette = self.studio_palette();
             let light = self.preferences.light_theme;
-            let active_tint = self.active_artwork_tint();
+            let active_tint = self.active_artwork_tint(cx);
             let cover_size = (f32::from(window.viewport_size().height) - 390.).clamp(210., 360.);
             let player = self.render_player(cx);
             let current = self.queue.current().cloned();

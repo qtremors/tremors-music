@@ -52,6 +52,10 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
+    /// Track at a position in play order.
+    pub fn get(&self, index: usize) -> Option<&Song> {
+        self.order.get(index).and_then(|i| self.tracks.get(*i))
+    }
     pub fn ordered(&self) -> Vec<Song> {
         self.order.iter().map(|i| self.tracks[*i].clone()).collect()
     }

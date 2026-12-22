@@ -231,6 +231,8 @@ impl MusicApp {
             seeking: false,
             scanning: false,
             status: "Loading your library…".into(),
+            status_seen: (String::new(), Instant::now()),
+            status_error: None,
             warnings: Vec::new(),
             metadata_error: None,
             lyric_error: None,
@@ -241,6 +243,8 @@ impl MusicApp {
             immersive: false,
             right_drawer: None,
             drawer_scroll: ScrollHandle::new(),
+            drawer_queue_scroll: UniformListScrollHandle::new(),
+            drawer_position: None,
             cover_palette_cache: std::collections::HashMap::new(),
             lyrics_scroll,
             lyric_plain_lines: Arc::new(Vec::new()),
@@ -258,14 +262,36 @@ impl MusicApp {
     pub(in crate::ui) fn send_library(&mut self, command: LibraryCommand) {
         if self.library.commands.send(command).is_err() {
             self.status = "Library worker stopped. Restart the app.".into();
+            self.status_error = Some(self.status.clone());
         }
     }
 
     pub(in crate::ui) fn send_audio(&mut self, command: AudioCommand) {
         if self.audio.commands.send(command).is_err() {
             self.status = "Audio worker stopped. Restart the app.".into();
+            self.status_error = Some(self.status.clone());
             self.is_playing = false;
         }
+    }
+
+    /// Clear finished notices after a while. Errors, warnings, and running work stay until they
+    /// are dismissed or replaced.
+    fn expire_status(&mut self) -> bool {
+        if self.status_seen.0 != self.status {
+            self.status_seen = (self.status.clone(), Instant::now());
+            return false;
+        }
+        let keep = self.status.is_empty()
+            || self.status.ends_with('…')
+            || self.scanning
+            || self.rg_progress.is_some()
+            || !self.warnings.is_empty()
+            || self.status_error.as_ref() == Some(&self.status);
+        if keep || self.status_seen.1.elapsed() < Duration::from_secs(8) {
+            return false;
+        }
+        self.status.clear();
+        true
     }
 
     pub(in crate::ui) fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,6 +406,7 @@ impl MusicApp {
                 }
                 LibraryEvent::LyricsError(id, message) => {
                     self.status = message.clone();
+                    self.status_error = Some(message.clone());
                     if let Some(editor) = &mut self.lyric_editor
                         && editor.document.song_id == id
                     {
@@ -400,6 +427,7 @@ impl MusicApp {
                 LibraryEvent::MetadataError(id, message) => {
                     self.audio_edit_pending = false;
                     self.status = message.clone();
+                    self.status_error = Some(message.clone());
                     if self.page == Page::Metadata(id) {
                         if let Some(editor) = &mut self.metadata {
                             editor.saving = false;
@@ -424,7 +452,8 @@ impl MusicApp {
                 LibraryEvent::Error(message) => {
                     self.rg_progress = None;
                     self.audio_edit_pending = false;
-                    self.status = message;
+                    self.status = message.clone();
+                    self.status_error = Some(message);
                     self.scanning = false;
                 }
             }
@@ -547,7 +576,8 @@ impl MusicApp {
                     message,
                     fatal,
                 } if generation == self.generation => {
-                    self.status = message;
+                    self.status = message.clone();
+                    self.status_error = Some(message);
                     if fatal {
                         self.loading = false;
                         self.loaded = false;
@@ -558,6 +588,8 @@ impl MusicApp {
                 _ => {}
             }
         }
+        covers::trim(window, cx);
+        changed |= self.expire_status();
         self.sync_preload();
         changed |= self.poll_files();
         changed |= self.poll_timer();

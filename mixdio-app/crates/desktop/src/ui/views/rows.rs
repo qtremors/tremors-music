@@ -112,6 +112,16 @@ impl MusicApp {
                     self.queue.current().is_some_and(|s| s.id == id)
                 };
                 let palette = self.studio_palette();
+                let table = self.table_columns(window);
+                let subtitle = match &self.page {
+                    Page::Album(_, album_artist) => (!song.artist.is_empty()
+                        && song.artist != *album_artist)
+                        .then(|| song.artist.clone()),
+                    _ => table
+                        .details
+                        .is_none()
+                        .then(|| format!("{} · {}", song.artist, song.album)),
+                };
                 let mut row = div()
                     .id(("track", index))
                     .w_full()
@@ -150,7 +160,8 @@ impl MusicApp {
                             .ghost()
                             .small()
                             .rounded_full()
-                            .w(px(34.))
+                            .w(px(columns::NUMBER))
+                            .flex_shrink_0()
                             .px_0()
                             .accessibility_label(format!("Play {}", song.title))
                             .when(playing, |b| {
@@ -208,219 +219,219 @@ impl MusicApp {
                                     .when(playing, |d| d.text_color(cx.theme().primary))
                                     .child(song.title.clone()),
                             )
-                            .when(
-                                matches!(self.page, Page::Search | Page::Queue | Page::Playlist(_)),
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("{} · {}", song.artist, song.album)),
-                                    )
-                                },
-                            ),
+                            .when_some(subtitle, |d, subtitle| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(subtitle),
+                                )
+                            }),
                     )
-                    .when(
-                        !matches!(
-                            self.page,
-                            Page::Album(..) | Page::Search | Page::Queue | Page::Playlist(_)
-                        ),
-                        |row| {
-                            let artist = song.artist.clone();
-                            let artist_kb = artist.clone();
-                            let album = song.album.clone();
-                            let album_kb = album.clone();
-                            let album_artist = song.album_artist.clone();
-                            let album_artist_kb = album_artist.clone();
-                            let artist_focus = self.collection_focus(
-                                &format!("track-artist-{}-{index}", self.page_revision),
-                                super::super::scrolling::FocusTarget::Table(index),
-                                window,
-                                cx,
-                            );
-                            let album_focus = self.collection_focus(
-                                &format!("track-album-{}-{index}", self.page_revision),
-                                super::super::scrolling::FocusTarget::Table(index),
-                                window,
-                                cx,
-                            );
-                            row.child(
-                                div()
-                                    .id(("track-artist", index))
-                                    .track_focus(&artist_focus)
-                                    .tab_index(0)
-                                    .key_context("CollectionCard")
-                                    .role(gpui_kit::accesskit::Role::Link)
-                                    .aria_label(format!("Artist {}", song.artist))
-                                    .focus(|d| d.text_color(cx.theme().primary))
-                                    .w(px(140.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .hover(|d| d.text_color(cx.theme().foreground))
-                                    .cursor_pointer()
-                                    .child(song.artist.clone())
-                                    .on_action(cx.listener(
-                                        move |this, _: &ActivateCollection, window, cx| {
-                                            this.navigate(
-                                                Page::Artist(artist_kb.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.navigate(Page::Artist(artist.clone()), window, cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id(("track-album", index))
-                                    .track_focus(&album_focus)
-                                    .tab_index(0)
-                                    .key_context("CollectionCard")
-                                    .role(gpui_kit::accesskit::Role::Link)
-                                    .aria_label(format!("Album {}", song.album))
-                                    .focus(|d| d.text_color(cx.theme().primary))
-                                    .w(px(150.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .hover(|d| d.text_color(cx.theme().foreground))
-                                    .cursor_pointer()
-                                    .child(song.album.clone())
-                                    .on_action(cx.listener(
-                                        move |this, _: &ActivateCollection, window, cx| {
-                                            this.navigate(
-                                                Page::Album(
-                                                    album_kb.clone(),
-                                                    album_artist_kb.clone(),
-                                                ),
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .when_some(table.details, |row, (artist_width, album_width)| {
+                        let artist = song.artist.clone();
+                        let artist_kb = artist.clone();
+                        let album = song.album.clone();
+                        let album_kb = album.clone();
+                        let album_artist = song.album_artist.clone();
+                        let album_artist_kb = album_artist.clone();
+                        let artist_focus = self.collection_focus(
+                            &format!("track-artist-{}-{index}", self.page_revision),
+                            super::super::scrolling::FocusTarget::Table(index),
+                            window,
+                            cx,
+                        );
+                        let album_focus = self.collection_focus(
+                            &format!("track-album-{}-{index}", self.page_revision),
+                            super::super::scrolling::FocusTarget::Table(index),
+                            window,
+                            cx,
+                        );
+                        row.child(
+                            div()
+                                .id(("track-artist", index))
+                                .track_focus(&artist_focus)
+                                .tab_index(0)
+                                .key_context("CollectionCard")
+                                .role(gpui_kit::accesskit::Role::Link)
+                                .aria_label(format!("Artist {}", song.artist))
+                                .focus(|d| d.text_color(cx.theme().primary))
+                                .w(px(artist_width))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .hover(|d| d.text_color(cx.theme().foreground))
+                                .cursor_pointer()
+                                .child(song.artist.clone())
+                                .on_action(cx.listener(
+                                    move |this, _: &ActivateCollection, window, cx| {
+                                        this.navigate(Page::Artist(artist_kb.clone()), window, cx)
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.navigate(Page::Artist(artist.clone()), window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("track-album", index))
+                                .track_focus(&album_focus)
+                                .tab_index(0)
+                                .key_context("CollectionCard")
+                                .role(gpui_kit::accesskit::Role::Link)
+                                .aria_label(format!("Album {}", song.album))
+                                .focus(|d| d.text_color(cx.theme().primary))
+                                .w(px(album_width))
+                                .flex_shrink_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .hover(|d| d.text_color(cx.theme().foreground))
+                                .cursor_pointer()
+                                .child(song.album.clone())
+                                .on_action(cx.listener(
+                                    move |this, _: &ActivateCollection, window, cx| {
                                         this.navigate(
-                                            Page::Album(album.clone(), album_artist.clone()),
+                                            Page::Album(album_kb.clone(), album_artist_kb.clone()),
                                             window,
                                             cx,
                                         )
-                                    })),
-                            )
-                        },
-                    )
-                    .child({
+                                    },
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.navigate(
+                                        Page::Album(album.clone(), album_artist.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
+                    })
+                    .when(table.format, |row| {
                         let badge = song.format_badge();
                         let hires = song.is_hires();
-                        div()
-                            .w(px(124.))
-                            .flex_shrink_0()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py(px(2.))
-                                    .rounded_full()
-                                    .bg(if hires { palette.gold_bg } else { palette.pill })
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if hires {
-                                        palette.gold
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
-                                    .truncate()
-                                    .child(badge),
-                            )
+                        row.child(
+                            div()
+                                .w(px(columns::FORMAT))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_end()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py(px(2.))
+                                        .rounded_full()
+                                        .bg(if hires { palette.gold_bg } else { palette.pill })
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if hires {
+                                            palette.gold
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .truncate()
+                                        .child(badge),
+                                ),
+                        )
                     })
                     .child(
                         div()
-                            .w(px(44.))
+                            .w(px(columns::TIME))
+                            .flex_shrink_0()
                             .text_right()
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(duration_label(song.duration)),
-                    )
-                    .child(
-                        Button::new(("favorite", index))
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .icon(
-                                Icon::new(IconName::Heart).when(song.favorite, |icon| {
-                                    icon.text_color(cx.theme().primary)
-                                }),
-                            )
-                            .accessibility_label(if song.favorite {
-                                format!("Remove {} from favorites", song.title)
-                            } else {
-                                format!("Add {} to favorites", song.title)
-                            })
-                            .selected(song.favorite)
-                            .toggled(song.favorite)
-                            .tooltip(if song.favorite {
-                                "Remove favorite"
-                            } else {
-                                "Favorite"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send_library(LibraryCommand::Favorite(id));
-                                cx.notify();
-                            })),
                     );
-                if let (Page::Playlist(playlist), Some(entry)) = (self.page.clone(), entry) {
-                    row = row
+                let mut actions =
+                    div()
+                        .w(px(table.actions))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_between()
                         .child(
-                            Button::new(("up", index))
+                            Button::new(("favorite", index))
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(IconName::ChevronUp))
-                                .accessibility_label("Move track up")
-                                .tooltip("Move up")
-                                .disabled(index == 0)
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.send_library(LibraryCommand::MoveEntry(
-                                        playlist, entry, -1,
-                                    ))
-                                })),
-                        )
-                        .child(
-                            Button::new(("down", index))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::ChevronDown))
-                                .accessibility_label("Move track down")
-                                .tooltip("Move down")
-                                .disabled(index + 1 >= self.rows.len())
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.send_library(LibraryCommand::MoveEntry(playlist, entry, 1))
-                                })),
-                        )
-                        .child(
-                            Button::new(("remove", index))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::X))
-                                .accessibility_label("Remove from playlist")
-                                .tooltip("Remove this playlist entry")
-                                .on_click(cx.listener(move |this, _, _, _| {
-                                    this.send_library(LibraryCommand::RemoveEntry(entry))
+                                .rounded_full()
+                                .icon(Icon::new(IconName::Heart).when(song.favorite, |icon| {
+                                    icon.text_color(cx.theme().primary)
+                                }))
+                                .accessibility_label(if song.favorite {
+                                    format!("Remove {} from favorites", song.title)
+                                } else {
+                                    format!("Add {} to favorites", song.title)
+                                })
+                                .selected(song.favorite)
+                                .toggled(song.favorite)
+                                .tooltip(if song.favorite {
+                                    "Remove favorite"
+                                } else {
+                                    "Favorite"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send_library(LibraryCommand::Favorite(id));
+                                    cx.notify();
                                 })),
                         );
+                if let (Page::Playlist(playlist), Some(entry)) = (self.page.clone(), entry) {
+                    if table.reorder {
+                        actions = actions
+                            .child(
+                                Button::new(("up", index))
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::ChevronUp))
+                                    .accessibility_label("Move track up")
+                                    .tooltip("Move up")
+                                    .disabled(index == 0)
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.send_library(LibraryCommand::MoveEntry(
+                                            playlist, entry, -1,
+                                        ))
+                                    })),
+                            )
+                            .child(
+                                Button::new(("down", index))
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::ChevronDown))
+                                    .accessibility_label("Move track down")
+                                    .tooltip("Move down")
+                                    .disabled(index + 1 >= self.rows.len())
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.send_library(LibraryCommand::MoveEntry(
+                                            playlist, entry, 1,
+                                        ))
+                                    })),
+                            );
+                    }
+                    actions = actions.child(
+                        Button::new(("remove", index))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::X))
+                            .accessibility_label("Remove from playlist")
+                            .tooltip("Remove this playlist entry")
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                this.send_library(LibraryCommand::RemoveEntry(entry))
+                            })),
+                    );
                 }
-                if let Some(qindex) = queue_index {
+                if table.reorder
+                    && let Some(qindex) = queue_index
+                {
                     for (label, delta, icon) in [
                         ("queue-up", -1, IconName::ChevronUp),
                         ("queue-down", 1, IconName::ChevronDown),
                     ] {
                         let action_label = if delta < 0 { "Move up" } else { "Move down" };
-                        row = row.child(
+                        actions = actions.child(
                             Button::new((label, index))
                                 .ghost()
                                 .small()
@@ -442,7 +453,7 @@ impl MusicApp {
                     }
                 }
                 if let Some(qindex) = queue_index {
-                    row = row.child(
+                    actions = actions.child(
                         Button::new(("queue-remove", index))
                             .ghost()
                             .small()
@@ -518,10 +529,18 @@ impl MusicApp {
                             "Add to playlist",
                             "Go to album",
                             "Go to artist",
+                            "Move up",
+                            "Move down",
                             "Edit metadata",
                             "Scan ReplayGain",
                             "Track details",
                         ] {
+                            if matches!(label, "Move up" | "Move down")
+                                && queue_index.is_none()
+                                && playlist.is_none()
+                            {
+                                continue;
+                            }
                             let view = view.clone();
                             let song = menu_song.clone();
                             menu = menu.item(PopupMenuItem::new(label).on_click(
@@ -575,6 +594,22 @@ impl MusicApp {
                                                 window,
                                                 cx,
                                             ),
+                                            "Move up" | "Move down" => {
+                                                let delta = if label == "Move up" { -1 } else { 1 };
+                                                if let Some(from) = queue_index {
+                                                    if let Some(to) =
+                                                        from.checked_add_signed(delta)
+                                                    {
+                                                        this.queue.move_to(from, to);
+                                                        this.persist_queue();
+                                                        this.rebuild();
+                                                    }
+                                                } else if let Some((playlist, entry)) = playlist {
+                                                    this.send_library(LibraryCommand::MoveEntry(
+                                                        playlist, entry, delta,
+                                                    ));
+                                                }
+                                            }
                                             _ => this.open_overlay(
                                                 Overlay::Details(Box::new((*song).clone())),
                                                 window,
@@ -589,13 +624,15 @@ impl MusicApp {
                         menu
                     };
                 row.child(
-                    Button::new(("track-menu", index))
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Ellipsis))
-                        .accessibility_label(format!("Track actions for {}", song.title))
-                        .tooltip("Track actions")
-                        .dropdown_menu(build_menu.clone()),
+                    actions.child(
+                        Button::new(("track-menu", index))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Ellipsis))
+                            .accessibility_label(format!("Track actions for {}", song.title))
+                            .tooltip("Track actions")
+                            .dropdown_menu(build_menu.clone()),
+                    ),
                 )
                 .context_menu(build_menu)
                 .into_any_element()
@@ -639,6 +676,11 @@ impl MusicApp {
             return div().into_any_element();
         };
         let artist = matches!(page, Page::Artist(_));
+        let tile = (f32::from(window.viewport_size().width)
+            - columns::SIDEBAR_WIDTH
+            - self.drawer_width())
+            / self.gallery_columns as f32
+            - 40.;
         let artwork = if let Page::Playlist(id) = page {
             let covers: Vec<_> = self
                 .snapshot
@@ -674,6 +716,7 @@ impl MusicApp {
                                 .overflow_hidden()
                                 .child(collage_tile(
                                     covers.get(quadrant).cloned().flatten(),
+                                    tile / 2.,
                                     quadrant,
                                     cx,
                                 ))
@@ -682,10 +725,10 @@ impl MusicApp {
                 }
                 collage.into_any_element()
             } else {
-                collection_artwork(cover, false, cx)
+                collection_artwork(cover, tile, false, cx)
             }
         } else {
-            collection_artwork(cover, artist, cx)
+            collection_artwork(cover, tile, artist, cx)
         };
         let focus = self.collection_focus(&key, target, window, cx);
         let keyboard_page = page.clone();

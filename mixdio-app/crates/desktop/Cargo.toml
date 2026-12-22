@@ -13,6 +13,7 @@ mixdio-core = { path = "../core" }
 anyhow.workspace = true
 log.workspace = true
 gpui-kit = "=0.7.0"
+image = { version = "0.25", default-features = false }
 souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
 url = "2.5"
 

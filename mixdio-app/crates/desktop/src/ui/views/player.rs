@@ -12,7 +12,7 @@ impl MusicApp {
     pub(in crate::ui) fn render_player(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.studio_palette();
         let light = self.preferences.light_theme;
-        let active_tint = self.active_artwork_tint();
+        let active_tint = self.active_artwork_tint(cx);
         let current = self.queue.current().cloned();
         let disabled = current.is_none() || self.metadata_busy();
         let title = current

@@ -1,5 +1,15 @@
 # Mixdio Changelog
 
+## [0.1.9] - 2026-12-22
+
+- Fixed song titles disappearing from track tables when the side panel was open or the window was small. Artist, album, format, and move columns now fold away as space runs out, with artist and album shown under the title, and table headers line up with their columns.
+- Limited artwork memory. Covers are decoded at the size they are shown and released after they leave the screen, so browsing a large album grid no longer keeps every cover in memory.
+- Made the Up Next panel draw only the visible tracks, so opening it with a very large queue is instant. It opens at the playing track.
+- Moved artwork colour analysis off the interface thread, and corrected artwork colours after switching between light and dark themes.
+- Added Move up and Move down to the track menu in playlists and the queue.
+- Gave text fields visible borders, tightened collection cards, moved Playlists above Smart Mixes in the sidebar, and made finished status messages clear themselves. Errors and warnings stay until dismissed.
+- Cleaned up the output device list by hiding ALSA conversion plugins, removing duplicates, and replacing meaningless rate limits with readable descriptions.
+
 ## [0.1.8] - 2026-12-21
 
 - Renamed the application, workspace (`mixdio-app/`), Cargo crates (`mixdio`, `mixdio-core`), desktop binary (`mixdio` / `mixdio.exe`), brand icons (`Mixdio.{svg,png,ico}`), and packaging artifacts from **Tremors Music** to **Mixdio**.

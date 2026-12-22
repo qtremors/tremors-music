@@ -878,6 +878,37 @@ fn folder_art_stamp(path: &Path) -> u64 {
     path.parent().map_or(0, folder_art_stamp_in)
 }
 
+/// Decoded artwork ready for display, with pixels in BGRA order.
+pub struct CoverPixels {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Decode a cached cover no larger than `edge` pixels per side.
+pub fn load_cover_bgra(path: &Path, edge: u32) -> Result<CoverPixels> {
+    let image = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+        .with_context(|| format!("Cannot decode {}", path.display()))?;
+    let image = if image.width() > edge || image.height() > edge {
+        image.thumbnail(edge, edge)
+    } else {
+        image
+    };
+    let image = image.into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut pixels = image.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(CoverPixels {
+        width,
+        height,
+        pixels,
+    })
+}
+
 /// Extract a harmonious dominant accent color `(h, s, l)` (all in `0.0..=1.0`) from album artwork.
 /// Uses a fast 24×24 downsample and saturation-weighted 24-bin hue clustering.
 pub fn extract_cover_hsl(path: &Path) -> Option<(f32, f32, f32)> {

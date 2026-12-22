@@ -244,10 +244,8 @@ impl MusicApp {
                 let selected = self.preferences.output_device.as_deref() == Some(dev.name.as_str());
                 let name = dev.name.clone();
                 let rate_range = format!(
-                    "{:.1} – {:.1} kHz · up to {} ch{}",
-                    dev.min_rate as f64 / 1000.0,
-                    dev.max_rate as f64 / 1000.0,
-                    dev.max_channels,
+                    "{}{}",
+                    dev.summary(),
                     if dev.is_default { " · OS Default" } else { "" }
                 );
                 dev_list = dev_list.child(

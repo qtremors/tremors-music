@@ -127,6 +127,52 @@ impl MusicApp {
             navigation = navigation.child(self.sidebar_link(label, page, icon, cx));
         }
 
+        // Curated Playlists.
+        navigation = navigation
+            .child(
+                div()
+                    .mt_4()
+                    .mb_1()
+                    .pl_3()
+                    .pr_1()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(cx.theme().muted_foreground.opacity(0.75))
+                            .child("PLAYLISTS"),
+                    )
+                    .child(
+                        Button::new("sidebar-new-playlist")
+                            .ghost()
+                            .small()
+                            .rounded_full()
+                            .icon(Icon::new(IconName::Plus).size_3())
+                            .accessibility_label("New playlist")
+                            .tooltip("New playlist")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.playlist_name.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
+                                this.open_overlay(Overlay::CreatePlaylist, window, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(self.sidebar_link("All playlists", Page::Playlists, IconName::ListMusic, cx));
+
+        for playlist in &self.snapshot.playlists {
+            navigation = navigation.child(self.sidebar_link(
+                &playlist.name,
+                Page::Playlist(playlist.id),
+                IconName::ListMusic,
+                cx,
+            ));
+        }
+
         // Smart Mixes (built-in audiophile queries + user custom mixes).
         navigation = navigation.child(
             div()
@@ -176,52 +222,6 @@ impl MusicApp {
                 navigation.child(self.sidebar_link(&sp.name, Page::SmartPlaylist(sp.id), icon, cx));
         }
 
-        // Curated Playlists.
-        navigation = navigation
-            .child(
-                div()
-                    .mt_4()
-                    .mb_1()
-                    .pl_3()
-                    .pr_1()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(cx.theme().muted_foreground.opacity(0.75))
-                            .child("PLAYLISTS"),
-                    )
-                    .child(
-                        Button::new("sidebar-new-playlist")
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .icon(Icon::new(IconName::Plus).size_3())
-                            .accessibility_label("New playlist")
-                            .tooltip("New playlist")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.playlist_name.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                });
-                                this.open_overlay(Overlay::CreatePlaylist, window, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(self.sidebar_link("All playlists", Page::Playlists, IconName::ListMusic, cx));
-
-        for playlist in &self.snapshot.playlists {
-            navigation = navigation.child(self.sidebar_link(
-                &playlist.name,
-                Page::Playlist(playlist.id),
-                IconName::ListMusic,
-                cx,
-            ));
-        }
-
         let total_songs = self.snapshot.songs.len();
         let lossless_count = self
             .snapshot
@@ -242,7 +242,7 @@ impl MusicApp {
         };
 
         div()
-            .w(px(236.))
+            .w(px(columns::SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
             .flex()

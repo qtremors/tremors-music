@@ -123,9 +123,9 @@ impl MusicApp {
         );
 
         let ambient_tint = if detail {
-            self.artwork_tint(cover.as_ref())
+            self.artwork_tint(cover.as_ref(), cx)
         } else if self.page == Page::Home {
-            self.active_artwork_tint()
+            self.active_artwork_tint(cx)
         } else {
             None
         };
@@ -675,6 +675,7 @@ impl MusicApp {
                         .flex_shrink_0()
                         .child(collection_artwork(
                             cover,
+                            172.,
                             matches!(self.page, Page::Artist(_)),
                             cx,
                         )),

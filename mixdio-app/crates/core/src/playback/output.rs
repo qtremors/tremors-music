@@ -46,13 +46,60 @@ pub struct OutputDeviceInfo {
     pub max_channels: u16,
 }
 
+impl OutputDeviceInfo {
+    /// Readable capability summary. Software outputs such as PulseAudio report sentinel limits
+    /// because they convert anything, so those read as flexible instead of as huge numbers.
+    pub fn summary(&self) -> String {
+        const LOWEST_REAL_RATE: u32 = 4_000;
+        const HIGHEST_REAL_RATE: u32 = 1_536_000;
+        const MOST_REAL_CHANNELS: u16 = 64;
+        let rates = if self.max_rate > HIGHEST_REAL_RATE {
+            "Any sample rate".to_owned()
+        } else if self.min_rate < LOWEST_REAL_RATE {
+            format!("Up to {:.1} kHz", f64::from(self.max_rate) / 1000.)
+        } else if self.min_rate == self.max_rate {
+            format!("{:.1} kHz", f64::from(self.max_rate) / 1000.)
+        } else {
+            format!(
+                "{:.1} – {:.1} kHz",
+                f64::from(self.min_rate) / 1000.,
+                f64::from(self.max_rate) / 1000.
+            )
+        };
+        if self.max_channels > MOST_REAL_CHANNELS {
+            rates
+        } else {
+            format!("{rates} · up to {} ch", self.max_channels)
+        }
+    }
+}
+
+/// ALSA lists conversion plugins and a silent sink beside real outputs. They are not places music
+/// can usefully play to.
+fn is_utility_device(driver: Option<&str>) -> bool {
+    driver.is_some_and(|id| {
+        matches!(
+            id.split(':').next().unwrap_or_default(),
+            "null"
+                | "lavrate"
+                | "samplerate"
+                | "speexrate"
+                | "speex"
+                | "upmix"
+                | "vdownmix"
+                | "oss"
+                | "usbstream"
+        )
+    })
+}
+
 /// Enumerate all available local audio output devices.
 pub fn list_output_devices() -> Vec<OutputDeviceInfo> {
     let host = cpal::default_host();
     let default_name = host
         .default_output_device()
         .and_then(|d| d.description().ok().map(|desc| desc.name().to_owned()));
-    let mut out = Vec::new();
+    let mut out: Vec<OutputDeviceInfo> = Vec::new();
     let Ok(devices) = host.output_devices() else {
         return out;
     };
@@ -61,6 +108,10 @@ pub fn list_output_devices() -> Vec<OutputDeviceInfo> {
             continue;
         };
         let name = desc.name().to_owned();
+        // Devices are chosen by name and the first match wins, so later duplicates are unreachable.
+        if is_utility_device(desc.driver()) || out.iter().any(|known| known.name == name) {
+            continue;
+        }
         let is_default = default_name.as_deref() == Some(name.as_str());
         let mut min_rate = u32::MAX;
         let mut max_rate = 0u32;
@@ -558,4 +609,48 @@ fn open_wasapi_exclusive(
             bit_depth,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(min_rate: u32, max_rate: u32, max_channels: u16) -> OutputDeviceInfo {
+        OutputDeviceInfo {
+            name: "Device".into(),
+            is_default: false,
+            min_rate,
+            max_rate,
+            max_channels,
+        }
+    }
+
+    #[test]
+    fn summaries_never_show_sentinel_limits() {
+        assert_eq!(
+            device(44_100, 192_000, 2).summary(),
+            "44.1 – 192.0 kHz · up to 2 ch"
+        );
+        assert_eq!(device(48_000, 48_000, 8).summary(), "48.0 kHz · up to 8 ch");
+        assert_eq!(
+            device(1, u32::MAX, 32).summary(),
+            "Any sample rate · up to 32 ch"
+        );
+        assert_eq!(
+            device(1, 384_000, 32).summary(),
+            "Up to 384.0 kHz · up to 32 ch"
+        );
+        assert_eq!(device(4_000, u32::MAX, 10_000).summary(), "Any sample rate");
+    }
+
+    #[test]
+    fn conversion_plugins_are_not_outputs() {
+        for id in ["null", "samplerate", "usbstream:CARD=PCH"] {
+            assert!(is_utility_device(Some(id)), "{id}");
+        }
+        for id in ["default", "pipewire", "hw:CARD=PCH,DEV=0", "jack"] {
+            assert!(!is_utility_device(Some(id)), "{id}");
+        }
+        assert!(!is_utility_device(None));
+    }
 }
