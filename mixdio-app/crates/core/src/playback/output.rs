@@ -236,7 +236,6 @@ pub struct ActiveOutputInfo {
 }
 
 enum StreamHandle {
-    #[allow(dead_code)]
     Cpal(Stream),
     #[cfg(windows)]
     WasapiExclusive {
@@ -258,12 +257,32 @@ impl Drop for StreamHandle {
 }
 
 pub struct AudioOutput {
-    _stream: StreamHandle,
+    stream: StreamHandle,
+    resting: bool,
     pub ring: Arc<RingQueue>,
     pub info: ActiveOutputInfo,
 }
 
 impl AudioOutput {
+    /// Let the device stop asking for audio while there is none, or start it again. Devices that
+    /// cannot pause keep receiving silence.
+    pub fn set_resting(&mut self, resting: bool) {
+        if self.resting == resting {
+            return;
+        }
+        self.resting = resting;
+        match &self.stream {
+            StreamHandle::Cpal(stream) if resting => {
+                let _ = stream.pause();
+            }
+            StreamHandle::Cpal(stream) => {
+                let _ = stream.play();
+            }
+            #[cfg(windows)]
+            StreamHandle::WasapiExclusive { .. } => {}
+        }
+    }
+
     pub fn open(
         preferred_device: Option<&str>,
         mode: OutputMode,
@@ -272,15 +291,15 @@ impl AudioOutput {
         errors: Sender<String>,
     ) -> Result<Self> {
         #[cfg(windows)]
-        if mode == OutputMode::Exclusive {
-            if let Ok(output) = open_wasapi_exclusive(
+        if mode == OutputMode::Exclusive
+            && let Ok(output) = open_wasapi_exclusive(
                 preferred_device,
                 desired_rate,
                 desired_channels,
                 errors.clone(),
-            ) {
-                return Ok(output);
-            }
+            )
+        {
+            return Ok(output);
         }
 
         open_cpal(
@@ -374,6 +393,12 @@ fn format_bits(fmt: SampleFormat) -> u8 {
     }
 }
 
+/// A busy system can starve the device for a moment. The stream recovers from that by itself, so
+/// only other errors stop playback.
+fn ends_stream(error: &cpal::StreamError) -> bool {
+    !matches!(error, cpal::StreamError::BufferUnderrun)
+}
+
 fn open_cpal(
     preferred_device: Option<&str>,
     mode: OutputMode,
@@ -393,7 +418,9 @@ fn open_cpal(
     let pull_ring = ring.clone();
     let err_tx = errors;
     let err_fn = move |err: cpal::StreamError| {
-        let _ = err_tx.send(err.to_string());
+        if ends_stream(&err) {
+            let _ = err_tx.send(err.to_string());
+        }
     };
 
     let stream = match sample_format {
@@ -448,7 +475,8 @@ fn open_cpal(
     };
 
     Ok(AudioOutput {
-        _stream: StreamHandle::Cpal(stream),
+        stream: StreamHandle::Cpal(stream),
+        resting: false,
         ring,
         info: ActiveOutputInfo {
             device_name,
@@ -468,137 +496,42 @@ fn open_wasapi_exclusive(
     desired_channels: u16,
     errors: Sender<String>,
 ) -> Result<AudioOutput> {
-    use wasapi::{
-        DeviceEnumerator, Direction, SampleType, ShareMode, StreamMode, WaveFormat, initialize_mta,
-    };
-
-    let _ = initialize_mta();
-    let enumerator = DeviceEnumerator::new().map_err(|e| anyhow!("WASAPI init: {e:?}"))?;
-    let device = if let Some(wanted) = preferred_device.filter(|s| !s.trim().is_empty()) {
-        let mut found = None;
-        if let Ok(collection) = enumerator.get_device_collection(&Direction::Render) {
-            for dev in (&collection).into_iter().flatten() {
-                if dev.get_friendlyname().ok().as_deref() == Some(wanted) {
-                    found = Some(dev);
-                    break;
-                }
-            }
-        }
-        match found {
-            Some(d) => d,
-            None => enumerator
-                .get_default_device(&Direction::Render)
-                .map_err(|e| anyhow!("WASAPI default device: {e:?}"))?,
-        }
-    } else {
-        enumerator
-            .get_default_device(&Direction::Render)
-            .map_err(|e| anyhow!("WASAPI default device: {e:?}"))?
-    };
-
-    let device_name = device
-        .get_friendlyname()
-        .unwrap_or_else(|_| "WASAPI Output".into());
-    let mut client = device
-        .get_iaudioclient()
-        .map_err(|e| anyhow!("WASAPI client: {e:?}"))?;
-
-    // Prefer 32-bit int -> 24-bit int -> 16-bit int at exact native source sample rate.
-    let candidates: [(usize, usize, SampleType, u8); 3] = [
-        (32, 32, SampleType::Int, 32),
-        (24, 32, SampleType::Int, 24),
-        (16, 16, SampleType::Int, 16),
-    ];
-    let mut chosen = None;
-    for (valid_bits, store_bits, sample_type, display_bits) in candidates {
-        let fmt = WaveFormat::new(
-            store_bits,
-            valid_bits,
-            &sample_type,
-            desired_rate as usize,
-            desired_channels as usize,
-            None,
-        );
-        if client.is_supported_exclusive_with_quirks(&fmt).is_ok() {
-            chosen = Some((fmt, store_bits, display_bits));
-            break;
-        }
-    }
-    let (wave_format, store_bits, bit_depth) =
-        chosen.context("DAC refused WASAPI Exclusive at native rate")?;
-    let (_, min_period) = client
-        .get_device_period()
-        .map_err(|e| anyhow!("WASAPI period: {e:?}"))?;
-    let stream_mode = StreamMode::EventsExclusive {
-        period_hns: min_period,
-    };
-    client
-        .initialize_client(&wave_format, &Direction::Render, &stream_mode)
-        .map_err(|e| anyhow!("WASAPI exclusive initialize failed: {e:?}"))?;
-    let event = client
-        .set_get_eventhandle()
-        .map_err(|e| anyhow!("WASAPI event handle: {e:?}"))?;
-    let render = client
-        .get_audiorenderclient()
-        .map_err(|e| anyhow!("WASAPI render client: {e:?}"))?;
-    let buffer_frames = client
-        .get_bufferframecount()
-        .map_err(|e| anyhow!("WASAPI buffer count: {e:?}"))? as usize;
+    use super::exclusive::ExclusiveStream;
 
     let ring = Arc::new(RingQueue::new(desired_channels, desired_rate));
-    let pull_ring = ring.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    let stop_flag = stop.clone();
-    let ch = desired_channels as usize;
-
-    client
-        .start_stream()
-        .map_err(|e| anyhow!("WASAPI start stream: {e:?}"))?;
-
+    let wanted = preferred_device
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned);
+    let (pull_ring, stop_flag) = (ring.clone(), stop.clone());
+    let (opened, opening) = std::sync::mpsc::channel();
+    // The device's objects belong to the thread that made them, so it does everything.
     let thread = std::thread::Builder::new()
         .name("mixdio-wasapi-excl".into())
         .spawn(move || {
-            let _ = initialize_mta();
-            let mut f32_buf = vec![0.0f32; buffer_frames * ch];
-            let mut byte_buf = vec![0u8; buffer_frames * ch * (store_bits / 8)];
-            while !stop_flag.load(Ordering::Relaxed) {
-                if event.wait_for_event(200).is_err() {
-                    continue;
-                }
-                if stop_flag.load(Ordering::Relaxed) {
-                    break;
-                }
-                pull_ring.pull_f32(&mut f32_buf);
-                byte_buf.clear();
-                match store_bits {
-                    32 => {
-                        for &s in &f32_buf {
-                            let v = (s.clamp(-1.0, 1.0) * i32::MAX as f32) as i32;
-                            byte_buf.extend_from_slice(&v.to_le_bytes());
-                        }
+            match ExclusiveStream::open(wanted.as_deref(), desired_rate, desired_channels) {
+                Ok(stream) => {
+                    let _ = opened.send(Ok((stream.device_name.clone(), stream.bit_depth)));
+                    if let Err(error) =
+                        stream.run(&stop_flag, |samples| pull_ring.pull_f32(samples))
+                    {
+                        let _ = errors.send(format!("{error:#}"));
                     }
-                    16 => {
-                        for &s in &f32_buf {
-                            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                            byte_buf.extend_from_slice(&v.to_le_bytes());
-                        }
-                    }
-                    _ => {}
                 }
-                if let Err(e) = render.write_to_device(buffer_frames, &byte_buf, None) {
-                    let _ = errors.send(format!("WASAPI Exclusive write error: {e:?}"));
-                    break;
+                Err(error) => {
+                    let _ = opened.send(Err(error));
                 }
             }
-            let _ = client.stop_stream();
         })
         .context("Cannot spawn WASAPI exclusive thread")?;
+    let (device_name, bit_depth) = opening.recv().context("WASAPI exclusive thread ended")??;
 
     Ok(AudioOutput {
-        _stream: StreamHandle::WasapiExclusive {
+        stream: StreamHandle::WasapiExclusive {
             stop,
             thread: Some(thread),
         },
+        resting: false,
         ring,
         info: ActiveOutputInfo {
             device_name,
@@ -614,6 +547,13 @@ fn open_wasapi_exclusive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starved_device_does_not_stop_playback() {
+        assert!(!ends_stream(&cpal::StreamError::BufferUnderrun));
+        assert!(ends_stream(&cpal::StreamError::DeviceNotAvailable));
+        assert!(ends_stream(&cpal::StreamError::StreamInvalidated));
+    }
 
     fn device(min_rate: u32, max_rate: u32, max_channels: u16) -> OutputDeviceInfo {
         OutputDeviceInfo {

@@ -64,9 +64,13 @@ impl MusicApp {
             preferences: review.preferences,
         })
     }
-    pub(in crate::ui) fn render_backup_review(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The dialog's contents and the button that starts the restore.
+    pub(in crate::ui) fn render_backup_review(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let Some(review) = &mut self.backup_review else {
-            return div().into_any_element();
+            return (div().into_any_element(), None);
         };
         let from = review.from.read(cx).value().trim().to_owned();
         let to = review.to.read(cx).value().trim().to_owned();
@@ -113,7 +117,7 @@ impl MusicApp {
                     cx.notify();
                 }
             }));
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
@@ -161,7 +165,7 @@ impl MusicApp {
                     )),
             )
             .child(preferences)
-            .child(restore)
-            .into_any_element()
+            .into_any_element();
+        (body, Some(restore.into_any_element()))
     }
 }

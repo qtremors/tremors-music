@@ -41,6 +41,10 @@ pub struct Preferences {
     pub replay_gain: bool,
     pub album_replay_gain: bool,
     pub gapless: bool,
+    /// Continue with similar music when the queue runs out.
+    pub autoplay: bool,
+    /// Keep play counts and listening history.
+    pub remember_listening: bool,
     pub playback_speed: f32,
     pub audio_effects: crate::playback::effects::Effects,
     pub output_device: Option<String>,
@@ -128,6 +132,8 @@ impl Default for Preferences {
             replay_gain: false,
             album_replay_gain: false,
             gapless: true,
+            autoplay: false,
+            remember_listening: true,
             playback_speed: 1.,
             audio_effects: Default::default(),
             output_device: None,

@@ -4,7 +4,7 @@ default-members = ["crates/desktop"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.9"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Tremors"]
@@ -15,11 +15,12 @@ repository = "https://github.com/qtremors/tremors-music"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-log = { version = "0.4", features = ["std"] }
+# The app logs at info and above, so finer messages are not compiled into releases.
+log = { version = "0.4", features = ["std", "release_max_level_info"] }
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
@@ -44,6 +45,40 @@ opt-level = 3
 
 [profile.release.package.zune-jpeg]
 opt-level = 3
+
+# Desktop integration and text parsing that never runs in a hot path is built for size.
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+
+[profile.release.package.ashpd]
+opt-level = "z"
+
+[profile.release.package.html5ever]
+opt-level = "z"
+
+[profile.release.package.markdown]
+opt-level = "z"
+
+[profile.release.package.oo7]
+opt-level = "z"
+
+[profile.release.package.quick-xml]
+opt-level = "z"
+
+[profile.release.package.regex-automata]
+opt-level = "z"
+
+[profile.release.package.schemars]
+opt-level = "z"
+
+[profile.release.package.toml_edit]
+opt-level = "z"
+
+[profile.release.package.zbus]
+opt-level = "z"
+
+[profile.release.package.zvariant]
+opt-level = "z"
 
 [patch.crates-io]
 gpui-pre-windows = { path = "third-party/gpui-pre-windows" }

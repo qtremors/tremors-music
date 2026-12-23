@@ -72,6 +72,60 @@ fn setting_row(title: &str, description: &str, control: impl IntoElement, cx: &A
         .child(div().flex_shrink_0().child(control))
 }
 
+/// Every global shortcut with its action, in two columns.
+pub(in crate::ui) fn shortcut_list(palette: theme::StudioPalette, cx: &App) -> Div {
+    let mut grid = div().flex().flex_wrap().mx_neg_3();
+    for (keys, action) in [
+        ("Space", "Play / pause"),
+        ("Ctrl + Left / Right", "Previous / next track"),
+        ("Shift + Left / Right", "Seek 10 seconds"),
+        ("Up / Down", "Adjust volume"),
+        ("Ctrl + M", "Mute / unmute"),
+        ("Ctrl + K or /", "Focus search"),
+        ("Ctrl + Q", "Toggle Up Next drawer"),
+        ("Ctrl + L", "Toggle Lyrics drawer"),
+        ("Ctrl + F or F11", "Fullscreen ambient player"),
+        ("Alt + Left", "Navigate back"),
+        ("Ctrl + Z", "Undo the last removal"),
+        ("F1 or ?", "Show keyboard shortcuts"),
+        ("Escape", "Close drawer / dialog / fullscreen"),
+    ] {
+        grid = grid.child(
+            div()
+                .w(relative(0.5))
+                .px_3()
+                .py_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(action),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(palette.pill)
+                        .border_1()
+                        .border_color(palette.hairline)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(keys),
+                ),
+        );
+    }
+    grid
+}
+
 impl MusicApp {
     pub(in crate::ui) fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.studio_palette();
@@ -505,6 +559,18 @@ impl MusicApp {
         ))
         .child(div().h(px(1.)).bg(palette.hairline))
         .child(setting_row(
+            "Autoplay similar music",
+            "When the queue ends, continue with related tracks from your library",
+            Switch::new("autoplay")
+                .checked(self.preferences.autoplay)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.set_autoplay(*checked);
+                    cx.notify();
+                })),
+            cx,
+        ))
+        .child(div().h(px(1.)).bg(palette.hairline))
+        .child(setting_row(
             "Normalize with ReplayGain",
             "Apply embedded ReplayGain track/album loudness tags with peak limiting",
             Switch::new("replaygain-toggle")
@@ -561,63 +627,53 @@ impl MusicApp {
             cx,
         ));
 
-        let mut shortcuts = studio_card(
-            "Keyboard Shortcuts",
-            "Global studio navigation and transport keys.",
+        let history_card = studio_card(
+            "Listening history",
+            "Used by the Listening page, Most played, and smart mixes. It is stored only on this computer.",
             palette,
             cx,
-        );
-        let mut grid = div().flex().flex_wrap().mx_neg_2();
-        for (keys, action) in [
-            ("Space", "Play / pause"),
-            ("Ctrl + Left / Right", "Previous / next track"),
-            ("Shift + Left / Right", "Seek 10 seconds"),
-            ("Up / Down", "Adjust volume"),
-            ("Ctrl + M", "Mute / unmute"),
-            ("Ctrl + K or /", "Focus search"),
-            ("Ctrl + Q", "Toggle Up Next drawer"),
-            ("Ctrl + L", "Toggle Lyrics drawer"),
-            ("Ctrl + F or F11", "Fullscreen ambient player"),
-            ("Alt + Left", "Navigate back"),
-            ("Escape", "Close drawer / dialog / fullscreen"),
-        ] {
-            grid = grid.child(
-                div()
-                    .w(relative(0.5))
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(action),
-                    )
-                    .child(
-                        div()
-                            .px_3()
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(palette.pill)
-                            .border_1()
-                            .border_color(palette.hairline)
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(keys),
-                    ),
-            );
-        }
-        shortcuts = shortcuts.child(grid);
+        )
+        .child(setting_row(
+            "Remember what I play",
+            "A track counts after half of it, or four minutes",
+            Switch::new("remember-listening")
+                .checked(self.preferences.remember_listening)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.preferences.remember_listening = *checked;
+                    this.save_preferences();
+                    cx.notify();
+                })),
+            cx,
+        ))
+        .child(div().h(px(1.)).bg(palette.hairline))
+        .child(setting_row(
+            "Clear listening history",
+            "Forget all plays, play counts, and recently played tracks",
+            Button::new("clear-listening")
+                .danger()
+                .small()
+                .rounded_full()
+                .label("Clear history")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_overlay(Overlay::ClearListening, window, cx);
+                })),
+            cx,
+        ));
+
+        let shortcuts = studio_card(
+            "Keyboard Shortcuts",
+            "Press F1 or ? anywhere to see these.",
+            palette,
+            cx,
+        )
+        .child(shortcut_list(palette, cx));
 
         div()
             .flex()
             .flex_col()
             .gap_5()
             .child(playback_card)
+            .child(history_card)
             .child(shortcuts)
             .into_any_element()
     }
@@ -652,6 +708,19 @@ impl MusicApp {
                 .label("Open Music folders")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.navigate(Page::Folders, window, cx);
+                })),
+            cx,
+        ))
+        .child(div().h(px(1.)).bg(palette.hairline))
+        .child(setting_row(
+            "Library check-up",
+            "Find duplicate tracks, split albums, and missing tags or artwork",
+            Button::new("goto-checkup")
+                .small()
+                .rounded_full()
+                .label("Open check-up")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.navigate(Page::CheckUp, window, cx);
                 })),
             cx,
         ))

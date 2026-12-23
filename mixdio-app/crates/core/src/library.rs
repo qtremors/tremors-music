@@ -19,7 +19,7 @@ pub struct Library {
     pub(crate) connection: Connection,
 }
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 const SONG_COLUMNS: &str = "id,path,title,artist,album,album_artist,genre,year,track,disc,duration,cover,favorite,play_count,added_at,last_played,metadata";
 
 /// Store valid UTF-8 paths verbatim for full backward compatibility; encode non-UTF-8 Unix bytes
@@ -178,7 +178,15 @@ impl Library {
             );
             CREATE INDEX IF NOT EXISTS playlist_order ON playlist_entries(playlist_id,position);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS artwork_overrides(key TEXT PRIMARY KEY,cover TEXT NOT NULL);",
+            CREATE TABLE IF NOT EXISTS artwork_overrides(key TEXT PRIMARY KEY,cover TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS listens(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                song_id INTEGER REFERENCES songs(id) ON DELETE SET NULL,
+                title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, album_artist TEXT NOT NULL,
+                started_at INTEGER NOT NULL, seconds REAL NOT NULL, counted INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS listens_song ON listens(song_id);
+            CREATE INDEX IF NOT EXISTS listens_started ON listens(started_at);",
         )?;
         let columns = connection
             .prepare("PRAGMA table_info(songs)")?
@@ -604,7 +612,7 @@ impl Library {
 
     pub fn reset(&mut self, remove_folders: bool) -> Result<()> {
         let tx = self.connection.transaction()?;
-        tx.execute_batch("DELETE FROM playlist_entries; DELETE FROM playlists; DELETE FROM artwork_overrides; DELETE FROM songs; DELETE FROM settings WHERE key IN ('session','session_position');")?;
+        tx.execute_batch("DELETE FROM listens; DELETE FROM playlist_entries; DELETE FROM playlists; DELETE FROM artwork_overrides; DELETE FROM songs; DELETE FROM settings WHERE key IN ('session','session_position');")?;
         if remove_folders {
             tx.execute("DELETE FROM roots", [])?;
         }
@@ -696,6 +704,50 @@ impl Library {
         Ok(self.connection.last_insert_rowid())
     }
 
+    /// Create a playlist holding `songs` in order. Tracks that no longer exist are left out.
+    pub fn create_playlist_with(
+        &mut self,
+        name: &str,
+        songs: &[i64],
+        cover: Option<&Path>,
+    ) -> Result<i64> {
+        let name = valid_name(name)?;
+        let tx = self.connection.transaction()?;
+        tx.execute("INSERT INTO playlists(name) VALUES(?)", [name])?;
+        let id = tx.last_insert_rowid();
+        for (position, song) in songs.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO playlist_entries(playlist_id,song_id,position) SELECT ?1,id,?2 FROM songs WHERE id=?3",
+                params![id, position as i64, song],
+            )?;
+        }
+        if let Some(cover) = cover {
+            tx.execute(
+                "INSERT INTO artwork_overrides(key,cover) VALUES(?,?)",
+                params![format!("playlist:{id}"), encode_path(cover)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Put a track back at an index within a playlist.
+    pub fn insert_entry(&mut self, playlist: i64, song: i64, index: usize) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        let mut entries = tx
+            .prepare("SELECT id FROM playlist_entries WHERE playlist_id=? ORDER BY position,id")?
+            .query_map([playlist], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute(
+            "INSERT INTO playlist_entries(playlist_id,song_id,position) VALUES(?,?,?)",
+            params![playlist, song, entries.len() as i64],
+        )?;
+        entries.insert(index.min(entries.len()), tx.last_insert_rowid());
+        write_positions(&tx, &entries)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn rename_playlist(&mut self, id: i64, name: &str) -> Result<()> {
         let name = valid_name(name)?;
         if self
@@ -745,16 +797,21 @@ impl Library {
             let moved = entries.remove(index);
             entries.insert(target, moved);
             let tx = self.connection.transaction()?;
-            for (position, id) in entries.iter().enumerate() {
-                tx.execute(
-                    "UPDATE playlist_entries SET position=? WHERE id=?",
-                    params![position as i64, id],
-                )?;
-            }
+            write_positions(&tx, &entries)?;
             tx.commit()?;
         }
         Ok(())
     }
+}
+
+fn write_positions(connection: &Connection, entries: &[i64]) -> Result<()> {
+    for (position, id) in entries.iter().enumerate() {
+        connection.execute(
+            "UPDATE playlist_entries SET position=? WHERE id=?",
+            params![position as i64, id],
+        )?;
+    }
+    Ok(())
 }
 
 /// Save the queue and drop any newer standalone position, which it now includes.

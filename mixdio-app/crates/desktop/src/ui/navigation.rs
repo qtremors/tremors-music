@@ -189,6 +189,7 @@ impl MusicApp {
         }
         self.page = page;
         self.page_revision += 1;
+        self.refresh_report();
         if let Page::LyricsEditor(id) = self.page {
             self.send_library(LibraryCommand::ReadLyrics(id));
         }
@@ -237,6 +238,14 @@ impl MusicApp {
         }
         if let Some(Overlay::RenamePlaylist(id)) = self.overlay {
             self.send_library(LibraryCommand::RenamePlaylist(id, name));
+        } else if matches!(self.overlay, Some(Overlay::SaveQueue)) {
+            let songs = self.queue.ordered().iter().map(|song| song.id).collect();
+            self.status = format!("Saved the queue as {name}.");
+            self.send_library(LibraryCommand::CreatePlaylistWith {
+                name,
+                songs,
+                cover: None,
+            });
         } else {
             self.send_library(LibraryCommand::CreatePlaylist(name));
         }
@@ -289,6 +298,9 @@ impl MusicApp {
                 .to_string_lossy()
                 .into_owned(),
             Page::Folders => "Music folders".into(),
+            Page::Listening => "Listening".into(),
+            Page::CheckUp => "Library check-up".into(),
+            Page::Issue(issue) => issue.title().into(),
         }
     }
 }

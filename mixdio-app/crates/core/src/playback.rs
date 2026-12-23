@@ -5,6 +5,8 @@ pub mod decoder;
 pub mod dsd;
 pub mod effects;
 #[cfg(any(windows, target_os = "linux"))]
+#[cfg(windows)]
+mod exclusive;
 pub mod output;
 pub mod replaygain;
 pub mod resampler;

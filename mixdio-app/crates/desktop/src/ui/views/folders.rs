@@ -68,6 +68,17 @@ impl MusicApp {
                                         cx.notify();
                                     })),
                             )
+                            .child(
+                                Button::new("folder-checkup")
+                                    .ghost()
+                                    .small()
+                                    .rounded_full()
+                                    .icon(Icon::new(IconName::ListChecks))
+                                    .label("Library check-up")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.navigate(Page::CheckUp, window, cx)
+                                    })),
+                            )
                             .when(self.scanning, |row| {
                                 row.child(
                                     Button::new("cancel-scan")

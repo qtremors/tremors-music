@@ -95,6 +95,9 @@ pub enum BrowsePage {
     Folders,
     FolderBrowser,
     Folder(PathBuf),
+    Listening,
+    CheckUp,
+    Issue(crate::checkup::Issue),
 }
 
 #[derive(Clone, Debug)]
@@ -342,12 +345,11 @@ pub fn build_rows(
             let all = crate::smart::all_smart_playlists(&preferences.smart_playlists);
             if let Some(sp) = all.iter().find(|p| p.id == *id) {
                 let smart = crate::smart::Query::parse(&sp.query);
-                let mut selected: Vec<_> = songs
-                    .iter()
-                    .filter(|s| smart.matches(s) && s.matches_words(&words))
-                    .cloned()
-                    .collect();
-                sort_songs(&mut selected, preferences.sort, preferences.descending);
+                let mut selected = smart.select(songs);
+                selected.retain(|s| s.matches_words(&words));
+                if !smart.is_ordered() {
+                    sort_songs(&mut selected, preferences.sort, preferences.descending);
+                }
                 rows = selected.into_iter().map(Row::song).collect();
             }
         }
@@ -403,8 +405,10 @@ pub fn build_rows(
             sort_groups(&mut matching);
             rows.extend(matching);
             let smart = crate::smart::Query::parse(query);
-            let mut selected: Vec<_> = songs.iter().filter(|s| smart.matches(s)).cloned().collect();
-            selected.sort_by_cached_key(|s| (rank(s, &q), natural_key(&s.title)));
+            let mut selected = smart.select(songs);
+            if !smart.is_ordered() {
+                selected.sort_by_cached_key(|s| (rank(s, &q), natural_key(&s.title)));
+            }
             rows.extend(selected.into_iter().map(Row::song));
         }
         Page::Playlist(id) => {
@@ -435,7 +439,17 @@ pub fn build_rows(
                 }
             }
         }
+        Page::Issue(issue) => {
+            rows = issue
+                .find(songs)
+                .into_iter()
+                .filter(|s| s.matches_words(&words))
+                .map(Row::song)
+                .collect();
+        }
         Page::Home
+        | Page::Listening
+        | Page::CheckUp
         | Page::Folders
         | Page::Settings
         | Page::Lyrics

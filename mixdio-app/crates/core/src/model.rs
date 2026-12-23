@@ -100,8 +100,10 @@ impl Song {
         if self.details.is_dsd {
             return true;
         }
+        // CUE tracks carry their backing codec, such as `FLAC · CUE`.
+        let codec = self.details.format.split(" · ").next().unwrap_or_default();
         matches!(
-            self.details.format.to_ascii_uppercase().as_str(),
+            codec.to_ascii_uppercase().as_str(),
             "FLAC"
                 | "ALAC"
                 | "WAV"

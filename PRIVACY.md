@@ -10,13 +10,15 @@ The app reads selected music folders, metadata, embedded artwork and matching `.
 
 Its local data directory under Windows local app data or Linux XDG local data holds `library.sqlite3`, SQLite WAL/shared-memory files, cached covers, chosen local artist/playlist images and `startup.log`. The local startup log records version, platform and diagnostic errors; it is never uploaded. Music folders shows the location; `MIXDIO_DATA_DIR` (or legacy `TREMORS_DATA_DIR`) overrides it for testing. The database stores paths, tags, lyrics, playlists, favorites, counts, preferences, queue IDs and playback position.
 
+It also keeps a listening history: for each track you listen to for more than a few seconds, its title, artist and album, when it started, how long it played, and whether it counted as a play. The Listening page, play counts, smart mixes and song radio use it on your computer only. Entries remain after a track leaves your library. Turn it off with **Settings → Playback → Remember what I play**, or erase it, along with play counts, with **Clear history**. Resetting the library also erases it.
+
 ## Desktop integration
 
 Desktop media controls expose current-track metadata to Windows SMTC or the local Linux session bus. Artwork references are local file URLs; the app does not fetch remote artwork.
 
 ## Your choices
 
-Removing the executable leaves library data in your user profile. Reset controls erase application records without deleting music. To erase all app data, close the app and remove the displayed data directory. Copying it backs up the library, but music paths must remain valid. **Settings → Backup & restore** also saves a local curation archive containing playlists, favorites, play history, preferences, music paths, and chosen artwork. It excludes the music files and is never uploaded. Restore can map a moved folder, adds playlists alongside existing ones, and merges curation.
+Removing the executable leaves library data in your user profile. Reset controls erase application records without deleting music. To erase all app data, close the app and remove the displayed data directory. Copying it backs up the library, but music paths must remain valid. **Settings → Backup & restore** also saves a local curation archive containing playlists, favorites, play counts and listening history, preferences, music paths, and chosen artwork. It excludes the music files and is never uploaded. Restore can map a moved folder, adds playlists alongside existing ones, and merges curation.
 
 ## Build and website requests
 

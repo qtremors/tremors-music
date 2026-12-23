@@ -5,6 +5,9 @@
 
 use super::*;
 
+const POLL_ACTIVE: Duration = Duration::from_millis(100);
+const POLL_IDLE: Duration = Duration::from_millis(300);
+
 impl MusicApp {
     pub(in crate::ui) fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.entity().downgrade();
@@ -100,6 +103,8 @@ impl MusicApp {
                     cx.notify();
                 }
             }),
+            cx.subscribe_in(&smart_name, window, Self::smart_mix_input),
+            cx.subscribe_in(&smart_query, window, Self::smart_mix_input),
             cx.subscribe_in(&relocate_path, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit_relocate_folder(window, cx);
@@ -128,10 +133,6 @@ impl MusicApp {
                         this.muted = false;
                         this.preferences.volume = *v / 100.;
                         this.send_audio(AudioCommand::Volume(*v / 100.));
-                        #[cfg(target_os = "linux")]
-                        if let Some(media) = &mut this.media {
-                            let _ = media.set_volume((*v / 100.) as f64);
-                        }
                     }
                     SliderEvent::Release(SliderValue::Single(v)) => {
                         this.preferences.volume = *v / 100.;
@@ -144,16 +145,16 @@ impl MusicApp {
             }),
         ];
         cx.spawn_in(window, async move |this, cx| {
+            let mut interval = POLL_ACTIVE;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                if this
-                    .update_in(cx, |this, window, cx| this.poll(window, cx))
-                    .is_err()
-                {
+                cx.background_executor().timer(interval).await;
+                let Ok(next) = this.update_in(cx, |this, window, cx| {
+                    this.poll(window, cx);
+                    this.poll_interval(window)
+                }) else {
                     break;
-                }
+                };
+                interval = next;
             }
         })
         .detach();
@@ -248,6 +249,11 @@ impl MusicApp {
             drawer_line: None,
             drawer_queue_scroll: UniformListScrollHandle::new(),
             drawer_position: None,
+            tracker: Default::default(),
+            listening_period: Default::default(),
+            listening_report: None,
+            checkup: None,
+            undo: None,
             cover_palette_cache: std::collections::HashMap::new(),
             lyrics_scroll,
             lyric_plain_lines: Arc::new(Vec::new()),
@@ -258,7 +264,6 @@ impl MusicApp {
             media,
             media_rx,
             media_revision: None,
-            media_status: (false, false, u64::MAX),
         }
     }
 
@@ -279,6 +284,21 @@ impl MusicApp {
 
     /// Clear finished notices after a while. Errors, warnings, and running work stay until they
     /// are dismissed or replaced.
+    /// Poll less often while nothing plays or loads and another window is in use.
+    fn poll_interval(&self, window: &Window) -> Duration {
+        let busy = self.is_playing
+            || self.loading
+            || self.scanning
+            || self.rg_progress.is_some()
+            || self.sleep_timer.is_some()
+            || !self.initialized;
+        if busy || window.is_window_active() {
+            POLL_ACTIVE
+        } else {
+            POLL_IDLE
+        }
+    }
+
     fn expire_status(&mut self) -> bool {
         if self.status_seen.0 != self.status {
             self.status_seen = (self.status.clone(), Instant::now());
@@ -346,10 +366,6 @@ impl MusicApp {
                         self.sync_output_config();
                         let volume = snapshot.preferences.volume.clamp(0., 1.);
                         self.send_audio(AudioCommand::Volume(volume));
-                        #[cfg(target_os = "linux")]
-                        if let Some(media) = &mut self.media {
-                            let _ = media.set_volume(volume as f64);
-                        }
                         self.volume
                             .update(cx, |slider, cx| slider.set_value(volume * 100., window, cx));
                         self.status = if snapshot.roots.is_empty() {
@@ -385,7 +401,15 @@ impl MusicApp {
                         self.page_revision += 1;
                     }
                     self.rebuild();
+                    self.refresh_report();
                 }
+                LibraryEvent::ListeningReport(report) => {
+                    // A slower answer for a period that is no longer chosen is out of date.
+                    if report.period == self.listening_period {
+                        self.listening_report = Some(Arc::from(report));
+                    }
+                }
+                LibraryEvent::CheckUp(findings) => self.checkup = Some(findings),
                 LibraryEvent::ScanStarted => {
                     self.scanning = true;
                     self.warnings.clear();
@@ -524,7 +548,7 @@ impl MusicApp {
                         self.ended = false;
                         self.cache_lyrics();
                         self.persist_queue();
-                        self.send_library(LibraryCommand::Played(track.song_id));
+                        self.track_started(track.song_id);
                         self.queue_changed();
                         changed = true;
                     } else {
@@ -553,7 +577,7 @@ impl MusicApp {
                     if let Some(duration) = duration {
                         self.duration = duration.as_secs_f64();
                     }
-                    self.send_library(LibraryCommand::Played(song_id));
+                    self.track_started(song_id);
                     changed = true;
                 }
                 AudioEvent::Position {
@@ -562,6 +586,7 @@ impl MusicApp {
                     paused,
                 } if generation == self.generation && !self.ended => {
                     let previous_playing = self.is_playing;
+                    self.track_progressed(position.as_secs_f64());
                     if !self.seeking {
                         self.position = position.as_secs_f64();
                     }
@@ -572,6 +597,10 @@ impl MusicApp {
                     self.is_playing = false;
                     self.ended = true;
                     self.position = self.duration;
+                    self.track_finished();
+                    if self.queue.at_end() {
+                        self.extend_queue();
+                    }
                     if self
                         .sleep_timer
                         .as_ref()
@@ -616,7 +645,7 @@ impl MusicApp {
             }
         }
         while let Ok(event) = self.media_rx.try_recv() {
-            use souvlaki::{MediaControlEvent as Event, SeekDirection};
+            use crate::media::Event;
             match event {
                 Event::Toggle => self.toggle(),
                 Event::Play if !self.is_playing => self.toggle(),
@@ -624,26 +653,19 @@ impl MusicApp {
                 Event::Next => self.next(),
                 Event::Previous => self.previous(),
                 Event::Stop => self.stop(),
-                Event::Seek(direction) => self.seek_to(
-                    self.position
-                        + if direction == SeekDirection::Forward {
-                            10.
-                        } else {
-                            -10.
-                        },
-                ),
-                Event::SeekBy(direction, duration) => self.seek_to(
-                    self.position
-                        + duration.as_secs_f64()
-                            * if direction == SeekDirection::Forward {
-                                1.
-                            } else {
-                                -1.
-                            },
-                ),
-                Event::SetPosition(position) => self.seek_to(position.0.as_secs_f64()),
+                Event::SeekBy(seconds) => self.seek_to(self.position + seconds),
+                Event::SetPosition(position) => self.seek_to(position),
                 Event::SetVolume(volume) if volume.is_finite() => {
                     self.set_volume(volume as f32, window, cx)
+                }
+                Event::SetShuffle(shuffle) => {
+                    self.queue.set_shuffle(shuffle);
+                    self.persist_modes();
+                }
+                Event::SetRepeat(repeat) => {
+                    self.queue.repeat = repeat;
+                    self.sync_preload();
+                    self.persist_modes();
                 }
                 Event::Raise => {
                     window.activate_window();
@@ -671,18 +693,22 @@ impl MusicApp {
         let revision = song.map(crate::media::revision);
         if let Some(media) = &mut self.media {
             if revision != self.media_revision {
-                crate::media::metadata(media, song);
+                media.set_track(song.map(crate::media::Track::new));
                 self.media_revision = revision;
             }
-            let status = (
-                song.is_some(),
-                self.is_playing,
-                self.position.max(0.) as u64,
-            );
-            if status != self.media_status {
-                crate::media::playback(media, song.is_some(), self.is_playing, self.position);
-                self.media_status = status;
-            }
+            media.set_playback(crate::media::Playback {
+                playing: self.is_playing,
+                position: self.position,
+                speed: self.preferences.playback_speed as f64,
+                volume: if self.muted {
+                    0.
+                } else {
+                    self.preferences.volume as f64
+                },
+                shuffle: self.queue.shuffle,
+                repeat: self.queue.repeat,
+                can_go_next: self.preferences.autoplay || self.queue.peek_next(false).is_some(),
+            });
         }
         if self.initialized && self.is_playing && self.saved_at.elapsed() >= Duration::from_secs(5)
         {
@@ -750,6 +776,7 @@ impl Drop for MusicApp {
             return;
         }
         self.library.cancel.store(true, Ordering::Relaxed);
+        self.track_finished();
         let session = self.queue.state(self.position);
         let preferences = self.preferences.clone();
         let (ack_tx, ack_rx) = mpsc::channel();

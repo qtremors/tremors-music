@@ -3,12 +3,15 @@
 
 pub mod backup;
 pub mod browsing;
+pub mod checkup;
 pub mod cue;
 pub mod library;
+pub mod listening;
 pub mod lyrics;
 pub mod model;
 pub mod playback;
 pub mod queue;
+pub mod radio;
 pub mod scanner;
 pub mod service;
 pub mod settings;

@@ -4,6 +4,7 @@
 //! Song rows, group cards, context actions, and drag-and-drop.
 
 use super::*;
+use mixdio_core::checkup::Issue;
 
 impl MusicApp {
     fn play_row(
@@ -117,6 +118,11 @@ impl MusicApp {
                     Page::Album(_, album_artist) => (!song.artist.is_empty()
                         && song.artist != *album_artist)
                         .then(|| song.artist.clone()),
+                    // Copies and split albums are told apart by where they are.
+                    Page::Issue(Issue::Duplicates | Issue::SplitAlbums) => song
+                        .path
+                        .parent()
+                        .map(|folder| folder.display().to_string()),
                     _ => table
                         .details
                         .is_none()
@@ -418,8 +424,9 @@ impl MusicApp {
                             .icon(Icon::new(IconName::X))
                             .accessibility_label("Remove from playlist")
                             .tooltip("Remove this playlist entry")
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                this.send_library(LibraryCommand::RemoveEntry(entry))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_playlist_entry(playlist, entry);
+                                cx.notify();
                             })),
                     );
                 }
@@ -462,17 +469,7 @@ impl MusicApp {
                             .accessibility_label("Remove from queue")
                             .tooltip("Remove from queue")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let was_playing = this.is_playing || this.loading;
-                                let current_removed = this.queue.remove(qindex);
-                                if current_removed {
-                                    if this.queue.is_empty() || !was_playing {
-                                        this.stop();
-                                    } else {
-                                        this.load_current();
-                                    }
-                                }
-                                this.persist_queue();
-                                this.queue_changed();
+                                this.remove_from_queue(qindex);
                                 cx.notify();
                             })),
                     );
@@ -525,6 +522,7 @@ impl MusicApp {
                         for label in [
                             "Play next",
                             "Add to queue",
+                            "Start radio",
                             "Favorite / unfavorite",
                             "Add to playlist",
                             "Go to album",
@@ -533,6 +531,7 @@ impl MusicApp {
                             "Move down",
                             "Edit metadata",
                             "Scan ReplayGain",
+                            "Show in folder",
                             "Track details",
                         ] {
                             if matches!(label, "Move up" | "Move down")
@@ -573,6 +572,8 @@ impl MusicApp {
                                                 this.persist_queue();
                                                 this.queue_changed();
                                             }
+                                            "Start radio" => this.start_radio(Arc::clone(&song)),
+                                            "Show in folder" => cx.reveal_path(song.audio_path()),
                                             "Favorite / unfavorite" => {
                                                 this.send_library(LibraryCommand::Favorite(song.id))
                                             }

@@ -67,8 +67,24 @@ pub enum LibraryCommand {
     SetFavorites(Vec<i64>, bool),
     AddManyToPlaylist(i64, Vec<i64>),
     Played(i64),
+    /// Remember a finished listen.
+    Listened(crate::listening::Listen),
+    ListeningReport(crate::listening::Period),
+    ClearListening,
+    CheckUp,
     Preferences(Preferences),
     CreatePlaylist(String),
+    CreatePlaylistWith {
+        name: String,
+        songs: Vec<i64>,
+        cover: Option<PathBuf>,
+    },
+    /// Put a track back at an index within a playlist.
+    InsertEntry {
+        playlist: i64,
+        song: i64,
+        index: usize,
+    },
     RenamePlaylist(i64, String),
     DeletePlaylist(i64),
     AddToPlaylist(i64, i64),
@@ -94,6 +110,8 @@ pub enum LibraryEvent {
         total: usize,
         current: String,
     },
+    ListeningReport(Box<crate::listening::Report>),
+    CheckUp(Vec<crate::checkup::Finding>),
     LyricsLoaded(crate::lyrics::file::Document),
     LyricsSaved(crate::lyrics::file::Document),
     LyricsError(i64, String),
@@ -435,6 +453,7 @@ fn worker(
         let saved_state = match &command {
             LibraryCommand::Session(state) => Some(library.save_session(state)),
             LibraryCommand::Position(position) => Some(library.save_position(*position)),
+            LibraryCommand::Listened(listen) => Some(library.add_listen(listen)),
             _ => None,
         };
         if let Some(result) = saved_state {
@@ -443,6 +462,22 @@ fn worker(
                     "Cannot save playback state: {e:#}"
                 )))?;
             }
+            continue;
+        }
+        // Reports read the library without changing it, so no snapshot follows.
+        let report = match &command {
+            LibraryCommand::ListeningReport(period) => Some(
+                library
+                    .listening_report(*period, crate::model::now())
+                    .map(|report| LibraryEvent::ListeningReport(Box::new(report))),
+            ),
+            LibraryCommand::CheckUp => Some(Ok(LibraryEvent::CheckUp(crate::checkup::summary(
+                &current.songs,
+            )))),
+            _ => None,
+        };
+        if let Some(report) = report {
+            tx.send(report.unwrap_or_else(|e| LibraryEvent::Error(format!("{e:#}"))))?;
             continue;
         }
         if let Some(result) = operations::execute(&command, &mut library, &paths) {
@@ -492,6 +527,8 @@ fn worker(
             LibraryCommand::SetFavorites(ids, _) => Change::Songs(ids.clone()),
             LibraryCommand::Preferences(_) => Change::Preferences,
             LibraryCommand::CreatePlaylist(_)
+            | LibraryCommand::CreatePlaylistWith { .. }
+            | LibraryCommand::InsertEntry { .. }
             | LibraryCommand::RenamePlaylist(..)
             | LibraryCommand::DeletePlaylist(_)
             | LibraryCommand::AddToPlaylist(..)
@@ -631,6 +668,9 @@ fn worker(
                 LibraryCommand::Refresh => {}
                 LibraryCommand::Session(_)
                 | LibraryCommand::Position(_)
+                | LibraryCommand::Listened(_)
+                | LibraryCommand::ListeningReport(_)
+                | LibraryCommand::CheckUp
                 | LibraryCommand::AddFolderAndScan(_)
                 | LibraryCommand::RelocateAndScan(_, _) => unreachable!(),
                 LibraryCommand::ReplaceFolder(old, new) => library.replace_root(&old, &new)?,
@@ -658,6 +698,15 @@ fn worker(
                 LibraryCommand::CreatePlaylist(name) => {
                     library.create_playlist(&name)?;
                 }
+                LibraryCommand::CreatePlaylistWith { name, songs, cover } => {
+                    library.create_playlist_with(&name, &songs, cover.as_deref())?;
+                }
+                LibraryCommand::InsertEntry {
+                    playlist,
+                    song,
+                    index,
+                } => library.insert_entry(playlist, song, index)?,
+                LibraryCommand::ClearListening => library.clear_listening()?,
                 LibraryCommand::RenamePlaylist(id, name) => library.rename_playlist(id, &name)?,
                 LibraryCommand::DeletePlaylist(id) => library.delete_playlist(id)?,
                 LibraryCommand::AddToPlaylist(pl, song) => library.add_to_playlist(pl, song)?,

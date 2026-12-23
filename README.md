@@ -43,6 +43,9 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 - **Music folders:** Browse indexed directories and subfolders, play a whole subtree, or choose folders with a native picker or typed paths. Scan incrementally, watch for changes, cancel scans, and relocate folders while retaining matching records.
 - **Playback:** Pure-Rust universal audio decoding (FLAC, ALAC, WAV, AIFF, CAF, WavPack, Monkey’s Audio, DSD `.dsf`/`.dff`, Opus, Ogg Vorbis, MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets), gapless preloading, Shared/Exclusive output, Rubato Sinc resampling, 64-bit Graphic & Parametric EQ with AutoEQ `.txt` import, BS2B crossfeed, preamp, balance, and 0.5–2× speed.
 - **Queues and playlists:** Select multiple songs for queue, playlist, and favorite actions. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.
+- **Listening history:** See what you play over a week, a month, a year, or all time, with streaks, activity by day and hour, and your top tracks, artists, and albums. It stays on your device and can be turned off or cleared.
+- **Song radio:** Start a varied queue of related music from any track, and optionally keep playing similar music when a queue ends. Suggestions come only from your own library and its tags.
+- **Library check-up:** Find duplicate tracks, split albums, and missing tags or artwork, then fix them with batch editing.
 - **Resume listening:** Save your queue and position. Reopening restores playback paused.
 - **Lyrics:** Read plain lyrics, LRC, enhanced LRC word timing, common TTML timing, and millisecond ID3 SYLT. Follow or seek by line, adjust a saved per-track offset, and edit local lyric sidecars with conflict and unsaved-edit guards.
 - **Personalization:** Refined Dark Studio, true-black OLED, and Crisp Light themes, seven accents, reduced motion, artwork visibility, fullscreen playback, and keyboard shortcuts.
@@ -59,7 +62,7 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 2. Open **Music folders** and add a folder with the native picker or a typed path.
 3. Let the scan finish, then choose a track in Songs, Albums, or Artists.
 
-Use the **+** beside **Playlists** to create a mix, and the playlist’s **…** menu to rename or delete it. Use Play next, and reorder your queue with buttons or drag-and-drop. The queue and position are saved; reopening restores playback paused. Folder watching picks up changes automatically and can be disabled. Manual rescans, scan cancellation, and folder relocation are available in Music folders.
+Use the **+** beside **Playlists** to create a mix, and the playlist’s **…** menu to rename or delete it. Use Play next, and reorder your queue with buttons or drag-and-drop. The **…** menu in Up Next saves the queue as a playlist, removes repeats, clears upcoming tracks, and turns Autoplay on. Removing playlists, playlist tracks, or queue tracks can be undone with Ctrl + Z. The queue and position are saved; reopening restores playback paused. Folder watching picks up changes automatically and can be disabled. Manual rescans, scan cancellation, and folder relocation are available in Music folders.
 
 Matching UTF-8 `.lrc`, `.ttml`, and `.txt` files take precedence over embedded lyrics, in that order. Timed lyrics highlight during playback; select a line to seek. **Lyrics → Edit lyrics** opens the local sidecar editor; **Save lyrics** writes only that sidecar. The timing controls delay or advance lyrics by 100 ms per step and save the offset for that track. TTML support covers clock-time paragraphs/spans and text; styling and frame/tick timing are not supported. To edit embedded tags, lyrics, or artwork, use **Edit metadata** in a track’s menu and choose **Save to file**. Music folders displays the local data directory; see [PRIVACY.md](PRIVACY.md) for storage and reset behavior.
 
@@ -72,6 +75,23 @@ Choose **OLED** in **Settings → Appearance** for true-black surfaces. **Reduce
 Use **Select** above a song list for bulk queue, playlist, and favorite actions. Selection is scoped to the current page and clears on navigation or a new search. In **Settings → DSP & EQ**, EQ, preamp, balance, crossfeed, and speed changes apply during playback; ReplayGain mode applies when a track starts. Gapless preloading yields to the sleep timer.
 
 Use **Settings → Backup** for a `.mixdio-backup` file (legacy `.tremors-backup` archives are also accepted on restore). Restore adds playlists alongside existing ones, merges favorites and history without adding play counts twice, and optionally restores preferences. Scan your music first; map one original root to its new location if needed. Unmatched tracks are skipped and reported. Archives include local paths and custom images, exclude the music files, and are limited to 32 MiB.
+
+### Smart mixes and search rules
+
+Smart Mixes and search accept rules separated by spaces, and a track must fit all of them:
+
+| Rule | Finds |
+| --- | --- |
+| `genre:jazz OR genre:blues` | Either one. `OR` binds tighter than a space |
+| `-genre:live` | Everything except live tracks |
+| `artist:"Nina Simone"` | Names with spaces. Also `album:`, `title:`, `composer:`, `format:`, and `folder:` |
+| `year>=1990`, `plays>=5`, `rate>=96000`, `bits>=24`, `bitrate<192` | Numbers |
+| `duration<4m`, `duration>3:30` | Lengths |
+| `added<30d`, `lastplayed>6m` | Added in the last 30 days, or not heard for six months. Units are `d`, `w`, `m`, and `y` |
+| `favorite:true`, `unplayed:true`, `lossless:true`, `hires:true`, `dsd:true`, `cue:true` | Properties. Use `false` for the opposite |
+| `rg:missing`, `cover:missing` | Tracks without ReplayGain or artwork |
+| `sort:plays`, `sort:-added`, `sort:random` | Order by `title`, `artist`, `album`, `year`, `added`, `lastplayed`, `plays`, `duration`, or a random order that changes daily. `-` reverses it |
+| `limit:50` | Only the first 50 |
 
 ### Keyboard shortcuts
 
@@ -86,13 +106,15 @@ Use **Settings → Backup** for a `.mixdio-backup` file (legacy `.tremors-backup
 | Ctrl + Q | Show queue |
 | Ctrl + L | Show lyrics |
 | Ctrl + F, or F11 | Toggle fullscreen player |
+| Ctrl + Z | Undo the last removal |
+| F1, or ? | Show keyboard shortcuts |
 | Alt + Left | Go back |
 | Page Up / Page Down | Scroll the current page |
 | Home / End | Go to the beginning / end |
 | Enter / Space on a collection | Open the focused collection |
 | Escape | Close an overlay / leave fullscreen |
 
-Playback shortcuts are disabled while editing text. Ctrl + K, F11, and Escape remain available in inputs.
+Playback shortcuts are disabled while editing text. Ctrl + K, F1, F11, and Escape remain available in inputs.
 
 ## Privacy
 
@@ -113,7 +135,7 @@ Mixdio is built by [Tremors](https://github.com/qtremors) with Rust and native d
 - [Rust](https://www.rust-lang.org/), [GPUI Kit](https://docs.rs/gpui-kit/) and GPUI for the desktop application.
 - [SQLite](https://www.sqlite.org/) and [Rusqlite](https://docs.rs/rusqlite/) for local persistence.
 - [Symphonia](https://docs.rs/symphonia/), [Rubato](https://docs.rs/rubato/), [ebur128](https://docs.rs/ebur128/) and [CPAL](https://docs.rs/cpal/) for playback, decoding, resampling, and loudness analysis.
-- [Lofty](https://docs.rs/lofty/), [Notify](https://docs.rs/notify/), [Souvlaki](https://docs.rs/souvlaki/) and [Serde](https://serde.rs/) for metadata, folder watching, media controls and state serialization.
+- [Lofty](https://docs.rs/lofty/), [Notify](https://docs.rs/notify/), [zbus](https://docs.rs/zbus/), [Souvlaki](https://docs.rs/souvlaki/) and [Serde](https://serde.rs/) for metadata, folder watching, media controls and state serialization.
 
 The website uses HTML, CSS, JavaScript, system fonts, and the project's own branding. Each dependency retains its own license. Matching source archives include dependency sources and notices; renderer and installer details are in the [third-party notices](DEVELOPMENT.md#third-party-notices).
 

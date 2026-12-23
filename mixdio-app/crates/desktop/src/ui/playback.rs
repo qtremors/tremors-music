@@ -236,6 +236,9 @@ impl MusicApp {
         if self.metadata_busy() {
             return;
         }
+        if self.queue.at_end() {
+            self.extend_queue();
+        }
         if self.queue.next(false).is_some() {
             self.load_current();
         }
@@ -265,6 +268,7 @@ impl MusicApp {
     }
 
     pub(in crate::ui) fn stop(&mut self) {
+        self.track_finished();
         self.prepared_next = None;
         self.generation += 1;
         self.send_audio(AudioCommand::Stop);
@@ -310,10 +314,6 @@ impl MusicApp {
         self.preferences.volume = volume.clamp(0., 1.);
         self.muted = false;
         self.send_audio(AudioCommand::Volume(self.preferences.volume));
-        #[cfg(target_os = "linux")]
-        if let Some(media) = &mut self.media {
-            let _ = media.set_volume(self.preferences.volume as f64);
-        }
         self.volume.update(cx, |slider, cx| {
             slider.set_value(self.preferences.volume * 100., window, cx)
         });
@@ -323,14 +323,6 @@ impl MusicApp {
 
     pub(in crate::ui) fn mute(&mut self, cx: &mut Context<Self>) {
         self.muted = !self.muted;
-        #[cfg(target_os = "linux")]
-        if let Some(media) = &mut self.media {
-            let _ = media.set_volume(if self.muted {
-                0.
-            } else {
-                self.preferences.volume as f64
-            });
-        }
         self.send_audio(AudioCommand::Volume(if self.muted {
             0.
         } else {

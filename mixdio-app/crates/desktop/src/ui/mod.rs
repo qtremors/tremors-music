@@ -3,6 +3,7 @@
 
 //! Desktop state and entry point, with worker, playback, browsing, and view modules.
 
+mod assets;
 mod audio_settings;
 mod backup;
 mod browsing;
@@ -11,16 +12,19 @@ mod covers;
 mod dialogs;
 mod file_tasks;
 mod inputs;
+mod listening;
 mod lyric_editor;
 mod metadata;
 mod motion;
 mod navigation;
 mod playback;
+mod queue_tools;
 mod runtime;
 mod scrolling;
 mod selection;
 mod theme;
 mod timer;
+mod undo;
 mod views;
 
 use gpui_kit::assets::IconName;
@@ -73,7 +77,9 @@ actions!(
         PageDown,
         ScrollTop,
         ScrollBottom,
-        ActivateCollection
+        ActivateCollection,
+        ShowShortcuts,
+        Undo
     ]
 );
 
@@ -115,7 +121,11 @@ enum Overlay {
     RestoreBackup,
     SleepTimer,
     SignalPath,
-    CreateSmartPlaylist,
+    /// Create a smart mix, or edit the one with this id.
+    SmartMix(Option<String>),
+    SaveQueue,
+    ClearListening,
+    Shortcuts,
     CloseUnsaved,
     DiscardEdits(Page, bool),
     CreatePlaylist,
@@ -192,6 +202,11 @@ struct MusicApp {
     folder_rx: mpsc::Receiver<Option<PathBuf>>,
     folder_tx: mpsc::Sender<Option<PathBuf>>,
     picking_folder: bool,
+    tracker: mixdio_core::listening::Tracker,
+    listening_period: mixdio_core::listening::Period,
+    listening_report: Option<Arc<mixdio_core::listening::Report>>,
+    checkup: Option<Vec<mixdio_core::checkup::Finding>>,
+    undo: Option<undo::Undo>,
     snapshot: Arc<Snapshot>,
     snapshot_revision: u64,
     initialized: bool,
@@ -264,10 +279,9 @@ struct MusicApp {
     lyric_follow: bool,
     lyric_index: Option<usize>,
     lyric_lines: Arc<Vec<mixdio_core::lyrics::LyricLine>>,
-    media: Option<souvlaki::MediaControls>,
-    media_rx: mpsc::Receiver<souvlaki::MediaControlEvent>,
+    media: Option<crate::media::Controls>,
+    media_rx: mpsc::Receiver<crate::media::Event>,
     media_revision: Option<u64>,
-    media_status: (bool, bool, u64),
 }
 
 fn cover_element(cover: Option<PathBuf>, size: f32, cx: &App) -> AnyElement {
@@ -408,7 +422,7 @@ pub fn run() -> anyhow::Result<()> {
     let startup_error = std::rc::Rc::new(std::cell::RefCell::new(None));
     let window_error = startup_error.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             register_bundled_fonts(cx);
             gpui_kit::init(cx);
@@ -458,6 +472,14 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("pagedown", PageDown, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("home", ScrollTop, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("end", ScrollBottom, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("ctrl-z", Undo, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("f1", ShowShortcuts, Some("Player && !PopupMenu")),
+                KeyBinding::new("?", ShowShortcuts, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new(
+                    "shift-/",
+                    ShowShortcuts,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
             ]);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {

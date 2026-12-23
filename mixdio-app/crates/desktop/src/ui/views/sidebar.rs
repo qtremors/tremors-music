@@ -12,7 +12,7 @@ fn brand_mark() -> Arc<Image> {
             ImageFormat::Png,
             include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../../assets/Mixdio.png"
+                "/../../../assets/Mixdio-128.png"
             ))
             .to_vec(),
         ))
@@ -46,6 +46,7 @@ impl MusicApp {
                     | (Page::Artist(_), Page::Artists)
                     | (Page::Genre(_), Page::Genres)
                     | (Page::Folder(_), Page::FolderBrowser)
+                    | (Page::CheckUp | Page::Issue(_), Page::Folders)
             );
         let id = SharedString::from(match &page {
             Page::Playlist(id) => format!("nav-playlist-{id}"),
@@ -123,6 +124,7 @@ impl MusicApp {
             ("Genres", Page::Genres, IconName::AudioWaveform),
             ("Favorites", Page::Favorites, IconName::Heart),
             ("Folders", Page::FolderBrowser, IconName::FolderTree),
+            ("Listening", Page::Listening, IconName::ChartColumn),
         ] {
             navigation = navigation.child(self.sidebar_link(label, page, icon, cx));
         }
@@ -199,17 +201,16 @@ impl MusicApp {
                         .accessibility_label("New smart mix")
                         .tooltip("New smart playlist")
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.smart_name
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            this.smart_query
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            this.open_overlay(Overlay::CreateSmartPlaylist, window, cx);
-                            cx.notify();
+                            this.edit_smart_mix(None, String::new(), window, cx);
                         })),
                 ),
         );
         for sp in mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists) {
-            let icon = if sp.id == "builtin:hires" {
+            let icon = if sp.id == "builtin:daily" {
+                IconName::Sparkles
+            } else if sp.id == "builtin:forgotten" {
+                IconName::Clock
+            } else if sp.id == "builtin:hires" {
                 IconName::AudioLines
             } else if sp.id == "builtin:lossless" {
                 IconName::Disc3

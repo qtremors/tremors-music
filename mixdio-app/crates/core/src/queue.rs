@@ -50,6 +50,67 @@ impl Queue {
     pub fn len(&self) -> usize {
         self.order.len()
     }
+    /// Whether nothing follows the current track.
+    pub fn at_end(&self) -> bool {
+        self.repeat == RepeatMode::Off
+            && self
+                .cursor
+                .is_some_and(|cursor| cursor + 1 >= self.order.len())
+    }
+
+    /// Total length of the tracks after the current one.
+    pub fn remaining(&self) -> f64 {
+        let start = self.cursor.map_or(0, |cursor| cursor + 1);
+        self.order
+            .iter()
+            .skip(start)
+            .filter_map(|index| self.tracks.get(*index))
+            .map(|song| song.duration.max(0.))
+            .sum()
+    }
+
+    /// Drop everything after the current track.
+    pub fn clear_upcoming(&mut self) {
+        let keep = self.cursor.map_or(0, |cursor| cursor + 1);
+        self.keep_positions(|position| position < keep);
+    }
+
+    /// Drop repeated tracks, keeping the current one and otherwise the first of each.
+    pub fn remove_duplicates(&mut self) -> usize {
+        let before = self.order.len();
+        let current = self.current().map(|song| song.id);
+        let mut seen: std::collections::HashSet<i64> = current.into_iter().collect();
+        let cursor = self.cursor;
+        let keep: Vec<bool> = (0..before)
+            .map(|position| {
+                Some(position) == cursor
+                    || self.get(position).is_some_and(|song| seen.insert(song.id))
+            })
+            .collect();
+        self.keep_positions(|position| keep[position]);
+        before - self.order.len()
+    }
+
+    /// Rebuild the queue from the play-order positions that pass `keep`.
+    fn keep_positions(&mut self, keep: impl Fn(usize) -> bool) {
+        let kept: Vec<usize> = (0..self.order.len()).filter(|p| keep(*p)).collect();
+        self.cursor = self
+            .cursor
+            .and_then(|cursor| kept.iter().position(|position| *position == cursor));
+        // Keep the unshuffled order of the tracks that remain.
+        let mut sources: Vec<usize> = kept.iter().map(|position| self.order[*position]).collect();
+        let order = sources.clone();
+        sources.sort_unstable();
+        self.order = order
+            .iter()
+            .filter_map(|source| sources.binary_search(source).ok())
+            .collect();
+        self.tracks = sources
+            .iter()
+            .map(|source| Arc::clone(&self.tracks[*source]))
+            .collect();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }

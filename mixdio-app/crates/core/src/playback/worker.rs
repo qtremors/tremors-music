@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How long nothing plays before the device may rest. Short pauses resume without waking it.
+const REST_AFTER: Duration = Duration::from_secs(3);
+
 struct ActiveTrack {
     track: NextTrack,
     decoder: UniversalDecoder,
@@ -249,6 +252,8 @@ pub(super) fn run(rx: Receiver<AudioCommand>, tx: Sender<AudioEvent>) {
         Ok(())
     };
 
+    let mut silent_since: Option<Instant> = None;
+
     loop {
         // Handle OS audio stream disconnect/error notifications.
         while let Ok(message) = device_rx.try_recv() {
@@ -266,12 +271,14 @@ pub(super) fn run(rx: Receiver<AudioCommand>, tx: Sender<AudioEvent>) {
         }
 
         let is_playing = active.is_some() && output.as_ref().is_some_and(|o| !o.ring.is_paused());
+        // The output holds about 200 ms, so topping it up every 20 ms leaves plenty of room.
         let timeout = if is_playing {
-            Duration::from_millis(8)
+            Duration::from_millis(20)
         } else if active.is_some() {
-            Duration::from_millis(50)
+            Duration::from_millis(250)
         } else {
-            Duration::from_millis(120)
+            // Nothing plays, and a command wakes this at once.
+            Duration::from_secs(1)
         };
 
         let command = match rx.recv_timeout(timeout) {
@@ -618,6 +625,15 @@ pub(super) fn run(rx: Receiver<AudioCommand>, tx: Sender<AudioEvent>) {
                         released,
                     });
                 }
+            }
+        }
+
+        if let Some(out) = &mut output {
+            if active.is_some() && !out.ring.is_paused() {
+                silent_since = None;
+                out.set_resting(false);
+            } else if silent_since.get_or_insert_with(Instant::now).elapsed() >= REST_AFTER {
+                out.set_resting(true);
             }
         }
 

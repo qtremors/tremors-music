@@ -1,5 +1,25 @@
 # Mixdio Changelog
 
+## [0.2.0] - 2026-12-23
+
+- Added a Listening page with listening time, plays, streaks, activity by day and hour, and top tracks, artists, and albums for the last 7 days, 30 days, 12 months, or all time.
+- Changed what counts as a play. A track now counts after half of it or four minutes, so skipping through songs no longer changes Most played. History can be turned off or cleared in Settings, and is included in backups.
+- Added song radio. Choose **Start radio** in a track's menu for a varied queue of related music from your library.
+- Added Autoplay, off by default, which continues with similar music when the queue ends.
+- Added Library check-up, which finds duplicate tracks, split albums, and missing artists, track numbers, artwork, genres, and years. It lists the affected tracks ready for batch editing and never changes files.
+- Added undo for deleted playlists and smart mixes, removed playlist tracks, and queue changes, through a button in the notice or Ctrl+Z.
+- Extended smart mixes and search with `OR`, exclusion with `-`, `sort:`, `limit:`, ages such as `added<30d` and `lastplayed>6m`, lengths such as `duration<4m`, and `cover:missing` and `folder:`.
+- Rebuilt the smart mix dialog with more one-click rules, a syntax guide, and a preview. Mixes can now be edited, and a search can be saved as a mix. Added the Daily Mix and Forgotten Favorites mixes.
+- Added queue actions to save the queue as a playlist, remove repeats, and clear upcoming tracks. Up Next shows the time remaining.
+- Added **Show in folder** to the track menu, and a list of keyboard shortcuts on F1 or `?`.
+- Fixed playback stopping with an audio device error when the computer was briefly too busy. It now continues.
+- Added shuffle, repeat, exact seeking, and album artist, genre, and track number to Linux desktop media controls. They no longer wake the computer 100 times a second, or announce the position every second.
+- Made the application file smaller by embedding only the icons and logo size it uses and optimizing the whole program together, and reduced background activity while paused or idle. The sound device can now sleep a few seconds after playback pauses.
+- Placed dialog buttons side by side at the lower right, and made Enter save a smart mix.
+- Fixed the Windows version failing to build. Its exclusive output now uses the format and buffer size the device accepts, and reports a device that stops responding.
+- Fixed CUE tracks from lossless files missing from lossless and hi-res counts, badges, and mixes.
+- Fixed new smart mixes occasionally sharing an identity with an existing one, so that deleting one removed both.
+
 ## [0.1.9] - 2026-12-22
 
 - Made scanning several times faster by reading files in parallel. New music appears while a scan runs, progress shows how many files remain, and cancelling keeps the tracks already read.

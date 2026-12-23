@@ -160,6 +160,11 @@ impl MusicApp {
             Page::Folder(path) => path.display().to_string(),
             Page::Folders => "Indexed music folders, exclusions, and scan diagnostics".into(),
             Page::Settings => "Audio output, 64-bit DSP, playback, and appearance".into(),
+            Page::Listening => "What you play, kept only on this computer".into(),
+            Page::CheckUp => {
+                "Tags and files worth a look. Checking never changes your music.".into()
+            }
+            Page::Issue(issue) => format!("{track_count} · {}", issue.advice()),
             Page::Lyrics => "Synchronized and static lyrics from local files".into(),
             Page::SmartPlaylist(id) => {
                 let query_str =
@@ -263,23 +268,50 @@ impl MusicApp {
             && !id.starts_with("builtin:")
         {
             let remove_id = id.clone();
+            let edit_id = id.clone();
+            actions = actions.child(
+                Button::new("edit-smart-playlist")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .label("Edit mix")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_smart_mix(Some(edit_id.clone()), String::new(), window, cx);
+                    })),
+            );
             actions = actions.child(
                 Button::new("delete-smart-playlist")
                     .ghost()
                     .small()
                     .rounded_full()
-                    .danger()
                     .label("Delete mix")
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.preferences
-                            .smart_playlists
-                            .retain(|sp| sp.id != remove_id);
-                        this.persist_modes();
+                        this.delete_smart_mix(&remove_id);
                         this.navigate(Page::Home, window, cx);
                     })),
             );
         }
 
+        if self.page == Page::Search && count > 0 {
+            actions = actions.child(
+                Button::new("save-search")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .label("Save as smart mix")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let query = this.query.trim().to_owned();
+                        this.edit_smart_mix(None, query, window, cx);
+                    })),
+            );
+        }
+
+        // A mix that chooses its own order would ignore this menu.
+        let ordered_mix = matches!(&self.page, Page::SmartPlaylist(id)
+            if mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
+                .iter()
+                .any(|mix| mix.id == *id
+                    && mixdio_core::smart::Query::parse(&mix.query).is_ordered()));
         if matches!(
             self.page,
             Page::Library
@@ -288,6 +320,7 @@ impl MusicApp {
                 | Page::Genre(_)
                 | Page::SmartPlaylist(_)
         ) && count > 0
+            && !ordered_mix
             && !(matches!(self.page, Page::Artist(_)) && self.show_artist_albums)
         {
             let view = cx.entity().downgrade();
@@ -417,20 +450,7 @@ impl MusicApp {
         }
 
         if self.page == Page::Queue {
-            actions = actions.child(
-                Button::new("clear-queue")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .label("Clear queue")
-                    .disabled(count == 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.queue.clear();
-                        this.stop();
-                        this.queue_changed();
-                        cx.notify();
-                    })),
-            );
+            actions = actions.child(self.queue_menu("page-queue-menu", cx));
         }
 
         if matches!(self.page, Page::Artist(_)) {

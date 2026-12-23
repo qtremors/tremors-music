@@ -242,6 +242,7 @@ fn backup_handles_missing_cover_cross_os_paths_and_legacy_byte_arrays() {
     let new_unix = temp.path().join("music");
     let request = Restore {
         backup: backup::Backup {
+            listens: Vec::new(),
             version: 1,
             created_at: 0,
             roots: vec![old_win.clone()],

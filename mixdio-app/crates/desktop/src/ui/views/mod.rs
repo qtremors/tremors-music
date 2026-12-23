@@ -3,12 +3,14 @@
 
 //! Refined Dark Studio desktop composition: Sidebar + Main Canvas + Edge-to-Edge Bottom Now Playing Dock.
 
+mod checkup;
 mod filters;
 mod folders;
 mod fullscreen;
 mod header;
 mod home;
 mod library;
+mod listening;
 mod lyrics;
 mod metadata;
 mod overlays;
@@ -16,6 +18,7 @@ mod player;
 mod rows;
 mod settings;
 mod sidebar;
+mod smart_mix;
 
 use super::*;
 
@@ -276,24 +279,9 @@ impl MusicApp {
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "UP NEXT · {}",
-                                    count_label(self.queue.len(), "track")
-                                )),
+                                .child(format!("UP NEXT · {}", self.queue_remaining())),
                         )
-                        .child(
-                            Button::new("drawer-clear-queue")
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .label("Clear")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.queue.clear();
-                                    this.stop();
-                                    this.queue_changed();
-                                    cx.notify();
-                                })),
-                        );
+                        .child(self.queue_menu("drawer-queue-menu", cx));
                     list_col = list_col.child(up_next_header);
 
                     // Follow the playing track without fighting manual scrolling.
@@ -528,6 +516,20 @@ impl Render for MusicApp {
                                 })),
                         )
                     })
+                    .when(self.can_undo_notice(), |d| {
+                        d.child(
+                            Button::new("undo-notice")
+                                .ghost()
+                                .small()
+                                .rounded_full()
+                                .label("Undo")
+                                .tooltip("Undo · Ctrl+Z")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.undo_last();
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .when(!self.scanning && self.rg_progress.is_none(), |d| {
                         d.child(
                             Button::new("dismiss-status")
@@ -681,6 +683,13 @@ impl Render for MusicApp {
             }))
             .on_action(cx.listener(|this, _: &Fullscreen, window, cx| {
                 this.fullscreen(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Undo, _, cx| {
+                this.undo_last();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.open_overlay(Overlay::Shortcuts, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Back, window, cx| {
                 this.go_back(window, cx);

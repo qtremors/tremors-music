@@ -1,6 +1,6 @@
 # Mixdio Task Backlog
 
-> **Version:** 0.1.9 (`ag-dev`) | **Last Updated:** 2026-12-22
+> **Version:** 0.2.0 (`ag-dev`) | **Last Updated:** 2026-12-23
 
 Tracked findings and four release checks. Existing task IDs are retained for reference; newly audited `ag-dev` and pre-existing findings are organized by subsystem and severity.
 

@@ -20,6 +20,8 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ARTWORK_ITEMS: usize = 2_000;
 const MAX_TOTAL_PLAYLIST_TRACKS: usize = 500_000;
 const MAX_RESTORE_WARNINGS: usize = 100;
+/// Most recent listens kept in an archive, bounding its size.
+const MAX_LISTENS: usize = 100_000;
 
 /// Compact base64 serde for `Vec<u8>` artwork (avoids ~3.57x JSON integer array bloat) while
 /// still deserializing legacy v1 integer arrays transparently.
@@ -126,6 +128,17 @@ pub struct Backup {
     pub songs: Vec<TrackCuration>,
     pub playlists: Vec<SavedPlaylist>,
     pub artwork: Vec<SavedArtwork>,
+    /// Absent from archives written before listening history existed.
+    #[serde(default)]
+    pub listens: Vec<SavedListen>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedListen {
+    /// Index into `songs`.
+    pub track: usize,
+    pub at: i64,
+    pub seconds: f64,
+    pub counted: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrackCuration {
@@ -248,6 +261,36 @@ pub fn write(library: &Library, destination: &Path) -> Result<()> {
             bytes,
         });
     }
+    let index_by_id: HashMap<i64, usize> = snapshot
+        .songs
+        .iter()
+        .enumerate()
+        .map(|(index, song)| (song.id, index))
+        .collect();
+    let mut listens = library
+        .connection
+        .prepare(
+            "SELECT song_id,started_at,seconds,counted FROM listens WHERE song_id IS NOT NULL ORDER BY started_at DESC LIMIT ?",
+        )?
+        .query_map([MAX_LISTENS as i64], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                SavedListen {
+                    track: 0,
+                    at: row.get(1)?,
+                    seconds: (row.get::<_, f64>(2)? * 10.).round() / 10.,
+                    counted: row.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(song, listen)| {
+            let track = *index_by_id.get(&song)?;
+            Some(SavedListen { track, ..listen })
+        })
+        .collect::<Vec<_>>();
+    listens.reverse();
     let archive = Backup {
         version: 1,
         created_at: crate::model::now(),
@@ -276,6 +319,7 @@ pub fn write(library: &Library, destination: &Path) -> Result<()> {
             })
             .collect(),
         artwork,
+        listens,
     };
     let bytes = serde_json::to_vec(&archive)?;
     ensure!(
@@ -312,8 +356,16 @@ fn validate(backup: &Backup) -> Result<()> {
     ensure!(
         backup.songs.len() <= 200_000
             && backup.playlists.len() <= 10_000
-            && backup.artwork.len() <= MAX_ARTWORK_ITEMS,
+            && backup.artwork.len() <= MAX_ARTWORK_ITEMS
+            && backup.listens.len() <= MAX_LISTENS,
         "Backup contains too many records"
+    );
+    ensure!(
+        backup
+            .listens
+            .iter()
+            .all(|l| l.track < backup.songs.len() && l.seconds.is_finite() && l.seconds >= 0.),
+        "Invalid listening history in backup"
     );
     let mut total_tracks = 0usize;
     for pl in &backup.playlists {
@@ -412,6 +464,17 @@ pub fn restore(library: &mut Library, paths: &AppPaths, restore: &Restore) -> Re
             ));
         } else {
             suppressed_warnings += 1;
+        }
+    }
+    for listen in &restore.backup.listens {
+        if let Some(id) = by_path.get(&restore.path(&restore.backup.songs[listen.track].path)) {
+            // The same moment is never recorded twice, so repeated restores change nothing.
+            tx.execute(
+                "INSERT INTO listens(song_id,title,artist,album,album_artist,started_at,seconds,counted)
+                 SELECT id,title,artist,album,album_artist,?2,?3,?4 FROM songs WHERE id=?1
+                 AND NOT EXISTS(SELECT 1 FROM listens WHERE song_id=?1 AND started_at=?2)",
+                params![id, listen.at, listen.seconds, listen.counted],
+            )?;
         }
     }
     if suppressed_warnings > 0 {

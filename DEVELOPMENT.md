@@ -61,7 +61,7 @@ flowchart LR
     UI --> Media[Desktop media controls]
     Library --> DB[SQLite]
     Library --> Scanner[Metadata scanner and folder watcher]
-    Audio --> Decoder[Rodio / Symphonia / CPAL]
+    Audio --> Decoder[Symphonia / CPAL / WASAPI]
     Media --> OS[Windows SMTC / Linux MPRIS]
 ```
 
@@ -74,6 +74,10 @@ The desktop shell lives in `crates/desktop/src/ui/`. Keep state ownership in `mo
 `core::browsing::build_rows` derives visible rows from a snapshot, navigation target, queue, query, and preferences without I/O or a window. Playlist entry IDs and queue positions remain attached to rows; `song_index` maps mixed search results to playable positions. Keep these rules in core and cover changes with `crates/core/tests/browsing.rs` instead of requiring a GUI test for library selection behavior.
 
 Snapshots, queues, and rows share tracks as `Arc<Song>`. After a command, `core::snapshot::refresh` rereads only what its `Change` names and reuses unchanged tracks, so `Snapshot::same_library` can tell the desktop to keep its rows. Name the narrowest `Change` that is true for a new command; use `Everything` when unsure. Playback progress is saved with `LibraryCommand::Position` rather than rewriting the queue. Rebuild rows with `queue_changed` after queue edits and `rebuild` when the page, query, or sort changes. Never derive totals from all tracks while rendering.
+
+`core::listening` decides what counts as a play and summarizes history. `Tracker` follows playback positions, ignoring seeks; the desktop sends `LibraryCommand::Played` when a track counts and `LibraryCommand::Listened` when it ends. Reports use local calendar days and are computed on the library worker, as is `core::checkup::summary`; both answer with their own event instead of a snapshot. `listens` rows copy the tags so history survives removed tracks.
+
+`core::radio` scores tracks against a seed by shared artists, genre words, and year, then samples them at random with that weight, limits tracks per artist, and spaces artists apart. `core::smart::Query` parses rules once per use. Unknown rules fall back to plain words, so new fields need a test that they are recognized. `ui/undo.rs` holds the single last removal; add an `Action` there for any new command that discards the listener's work.
 
 `ui/covers.rs` decodes artwork at one of three display sizes, evicts the least recently shown images past a fixed budget, and cancels loads that leave the screen. Draw covers through `cover_image` instead of passing paths to `img`, which would keep full-size copies for the life of the app.
 
@@ -95,11 +99,11 @@ Cancelled folders do not partially replace state; missing roots retain their tra
 
 ### Audio, queues, and lyrics
 
-Rodio and Symphonia stream supported codecs; CPAL uses WASAPI on Windows and ALSA on Linux. Devices open lazily. Generation IDs discard stale responses, device errors allow reconnecting with Play, and seek errors are nonfatal. ReplayGain track gain is peak-limited independently of user volume.
+Symphonia and the format-specific decoders feed a 200 ms buffer that CPAL plays through WASAPI on Windows and ALSA on Linux; `playback/exclusive.rs` drives WASAPI Exclusive itself. Devices open lazily and rest after three seconds without playback. A briefly starved device recovers by itself and does not stop playback. Generation IDs discard stale responses, device errors allow reconnecting with Play, and seek errors are nonfatal. ReplayGain track gain is peak-limited independently of user volume.
 
 Queue entries preserve duplicate identity through shuffle and reorder. Repeat one applies on completion; manual Next advances. Persistence saves IDs, permutation, cursor, and position, validates corrupted orders, and removes missing songs. Position saves run every five seconds; reopening stays paused.
 
-Souvlaki connects Windows SMTC and Linux MPRIS through local events. Artwork uses encoded local file URLs. LRC supports multiple timestamps, offsets, highlighting, and seeking. Lofty supplies embedded lyrics; millisecond ID3 SYLT converts to LRC. Size-limited UTF-8 `.lrc` sidecars take precedence. MPEG-frame SYLT timestamps are not converted.
+`media/` turns desktop requests into one `Event` type: `mpris.rs` serves Linux MPRIS with zbus, and `windows.rs` uses Souvlaki for SMTC. The MPRIS thread sleeps until something announced changes; desktops work out the position themselves and hear only about jumps. Artwork uses encoded local file URLs. LRC supports multiple timestamps, offsets, highlighting, and seeking. Lofty supplies embedded lyrics; millisecond ID3 SYLT converts to LRC. Size-limited UTF-8 `.lrc` sidecars take precedence. MPEG-frame SYLT timestamps are not converted.
 
 ### Local data
 
@@ -115,7 +119,7 @@ The app uses the `Mixdio` data directory and `library.sqlite3`. Music folders sh
 | Audio | Rodio and Symphonia for decoding, CPAL for device output |
 | Metadata and artwork | Lofty and Image, local tags, embedded covers and lyrics |
 | Folder updates | Notify, recursive watching and debounced incremental scans |
-| Desktop integration | Souvlaki for Windows SMTC and Linux MPRIS; RFD for folder pickers |
+| Desktop integration | zbus for Linux MPRIS; Souvlaki for Windows SMTC; RFD for folder pickers |
 | Packaging | PowerShell and NSIS on Windows; native shell archives on Linux |
 | Website | Static HTML, CSS, JavaScript and public GitHub metadata |
 
@@ -360,7 +364,7 @@ The installer installs per user, creates shortcuts and an uninstall entry, and r
 
 Upload each binary, its matching source archive, and all `.sha256` files to the same release. Keep source available at no extra charge wherever the binaries are offered, as described in [GPL section 6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6). GitHub's automatic source snapshots do not replace these archives of exact build sources and vendored dependencies. Separating source keeps the portable download small without dropping source or notices from distribution.
 
-Release builds optimize for size with thin LTO and stripped symbols. Checked-in bytecode avoids recompiling shaders in ordinary builds. Linux packages depend on host graphics, audio, and font libraries; they are not universal AppImages. Windows builds are unsigned. Build success does not establish renderer or audio-device compatibility.
+Release builds optimize for size with full LTO and stripped symbols, so the last step takes several minutes on one core; use debug builds while developing. `Cargo.toml` lists the packages built for speed instead, and those built for the smallest size. Only the icons in `ui/assets.rs` are embedded, and a test names any that are missing. Checked-in bytecode avoids recompiling shaders in ordinary builds. Linux packages depend on host graphics, audio, and font libraries; they are not universal AppImages. Windows builds are unsigned. Build success does not establish renderer or audio-device compatibility.
 
 ## Configuration and privacy
 
@@ -378,6 +382,12 @@ Run focused checks appropriate to the change:
 cargo test --locked -p mixdio-core
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+Code for the other system is not compiled by these. After changing audio output, media controls, or dependencies on Linux, also check Windows with the [cross-compilation toolchain](#windows-gnu-cross-build-from-linux):
+
+```bash
+cargo clippy --locked -p mixdio-core -p mixdio --target x86_64-pc-windows-gnu -- -D warnings
 ```
 
 Core integration tests cover real decoding and seeking, embedded artwork, SQLite persistence, scanner safety, duplicate queues and restoration, lyrics, ReplayGain, relocation, and folder watching. Fixtures are original 440 Hz, 0.25-second tones with test metadata; tests need no FFmpeg or fixture downloads.
@@ -403,7 +413,7 @@ Use an isolated `MIXDIO_DATA_DIR` and real music on each supported desktop envir
 | Persistence | Quit while paused and playing. Reopen with the same queue, cursor, position, and preferences, with playback paused. Remove a saved queued song and verify safe restoration. Track preferences survive metadata rescans. |
 | Lyrics | Check plain embedded lyrics, UTF-8 LRC sidecars, and millisecond ID3 SYLT. Verify highlighting, scrolling, and seeking timed lines; change tracks with lyrics and fullscreen open. |
 | Appearance and input | Check light/dark/OLED themes, reduced motion, every accent, buttons/sliders, artwork visibility, fullscreen, and [all keyboard shortcuts](README.md#keyboard-shortcuts). Text-input spaces and arrows must edit text without changing playback. |
-| Media controls | Exercise Windows SMTC and Linux MPRIS Play/Pause/Next/Previous/Seek/Volume and metadata while the app is unfocused. Check local artwork URLs containing spaces and Unicode. |
+| Media controls | Exercise Windows SMTC and Linux MPRIS Play/Pause/Next/Previous/Seek/Volume and metadata, plus Shuffle and Repeat on Linux, while the app is unfocused. Check local artwork URLs containing spaces and Unicode. |
 | Data safety | Remove roots, reset an isolated library with and without retained roots, and check confirmations. Music and lyrics remain on disk. Generated-artwork cleanup preserves referenced covers. |
 | Performance and accessibility | Measure release startup, scanning, scrolling, memory, and CPU on a large real library. Check focus order, keyboard access, and display scaling before making performance or accessibility claims. |
 
@@ -424,6 +434,8 @@ Record the OS version, graphics and audio devices, compiler target/build profile
 Physical hardware, accessibility, installer lifecycle, and large-library checks remain open in [TASKS.md](TASKS.md#release-verification). No fresh release build or installer was produced during the restructuring.
 
 **Subsequent build, 2026-10-20:** A native Windows x64 MSVC build passed with `cargo build --locked --offline --release -p tremors-music --target x86_64-pc-windows-msvc -j 2`, with no compiler warnings. The resulting GUI executable's embedded version is `0.1.0`; PE architecture, DLL imports, and the copied distribution binary's SHA-256 were checked. This build did not include an installer or GUI/audio runtime testing.
+
+**Listening, radio, and efficiency pass, 2026-12-23:** Formatting, workspace Clippy with warnings denied, all 136 tests, and the native Linux x86_64 release build passed. Clippy and a debug link for `x86_64-pc-windows-gnu` also passed, after fixing exclusive-output code that did not compile against the locked `wasapi` crate; nothing was run on Windows. Measurements used four shared virtual cores, Xvfb with software rendering, and a PulseAudio null sink, against a build from the 0.1.9 work, so treat them as relative. The stripped executable is 34.4 MB instead of 43.2 MB. With 10,000 tracks it uses 201 MB when idle instead of 225 MB. Wake-ups fell from 229 to 123 per second when idle, from 722 to 551 while playing, and from 435 to 25 when paused and minimized, where processor use fell from 1.8% to 0.1% of a core. With 50,000 tracks and 20,000 listens, a weekly report took 41 ms, song radio 40 ms, and the check-up 168 ms on the library worker. Recordings of the null sink confirmed that sound returns without gaps after the device rests, including after seeking or skipping while paused. MPRIS methods, properties, and signals were exercised with `gdbus`. GUI checks at 1200×800 and 980×640 covered play counting, turning history off and clearing it, autoplay, undo for playlists, tracks, mixes, and the queue, and creating, editing, and saving mixes. Windows, exclusive output, hardware rendering, physical audio, Wayland, and real libraries remain unverified.
 
 **Performance pass, 2026-12-22:** Formatting, workspace Clippy with warnings denied, all 106 tests, and the native Linux x86_64 release build passed. Measurements compare 0.1.8 with 0.1.9 on four shared virtual cores under Xvfb with software rendering and a PulseAudio null sink, using synthetic libraries, so treat them as relative. With 10,000 tracks, opening Up Next used 267 MB instead of 1,607 MB, scrolling Albums leveled off near 411 MB instead of passing 1.3 GB, and 20 volume key presses took 1.8 s of processor time instead of 7.1 s. With 50,000 tracks, applying a favorite took 58 ms instead of 339 ms, sorting Songs 33 ms instead of 134 ms, and a search keystroke 57 ms instead of 142 ms. Playback used 24% of a core instead of 73%, mostly software rendering. Scanning 200 MP3 files that each embed a different 1,200 px cover took about 4 s in the app instead of about 18 s. A recording of four split FLAC files had no silent gaps, and cancelling a scan kept the tracks already read. Windows, hardware rendering, physical audio, and real libraries remain unverified.
 

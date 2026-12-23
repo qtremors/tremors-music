@@ -29,6 +29,9 @@ impl MusicApp {
         if self.page == Page::Folders {
             return self.render_folders(cx);
         }
+        if self.page == Page::Listening && self.initialized {
+            return self.render_listening(window, cx);
+        }
         if self.snapshot.songs.is_empty()
             && !matches!(
                 self.page,
@@ -57,6 +60,9 @@ impl MusicApp {
         }
         if self.page == Page::Home {
             return self.render_home(window, cx);
+        }
+        if self.page == Page::CheckUp {
+            return self.render_checkup(window, cx);
         }
         if self.page == Page::Search && self.query.trim().is_empty() {
             return self.render_search_start(window, cx);
@@ -87,6 +93,11 @@ impl MusicApp {
                     "No tracks match this smart mix",
                     "Add matching audio files or adjust your smart mix query criteria.",
                     IconName::AudioLines,
+                ),
+                Page::Issue(_) => (
+                    "All clear",
+                    "No track needs this kind of attention any more.",
+                    IconName::Check,
                 ),
                 Page::RecentlyPlayed => (
                     "Nothing played yet",
@@ -251,7 +262,7 @@ impl MusicApp {
         }
     }
 
-    fn render_empty(
+    pub(in crate::ui) fn render_empty(
         &self,
         title: &str,
         description: &str,

@@ -20,7 +20,11 @@ impl MusicApp {
             Overlay::DiscardEdits(..) => "Unsaved changes",
             Overlay::CreatePlaylist => "New playlist",
             Overlay::RenamePlaylist(_) => "Rename playlist",
-            Overlay::CreateSmartPlaylist => "New smart mix",
+            Overlay::SmartMix(None) => "New smart mix",
+            Overlay::SmartMix(Some(_)) => "Edit smart mix",
+            Overlay::SaveQueue => "Save queue as playlist",
+            Overlay::Shortcuts => "Keyboard shortcuts",
+            Overlay::ClearListening => "Clear listening history",
             Overlay::SignalPath => "Audio signal path",
             Overlay::AddToPlaylist(_) | Overlay::AddManyToPlaylist(_) => "Add to playlist",
             Overlay::DeletePlaylist(_) => "Delete playlist",
@@ -33,13 +37,14 @@ impl MusicApp {
             Overlay::Details(_)
             | Overlay::SignalPath
             | Overlay::SleepTimer
+            | Overlay::Shortcuts
             | Overlay::AddToPlaylist(_)
             | Overlay::AddManyToPlaylist(_) => "Close",
             _ => "Cancel",
         };
         let wide_modal = matches!(
             &overlay,
-            Overlay::SignalPath | Overlay::Details(_) | Overlay::CreateSmartPlaylist
+            Overlay::SignalPath | Overlay::Details(_) | Overlay::SmartMix(_) | Overlay::Shortcuts
         );
         let mut panel = div()
             .occlude()
@@ -63,7 +68,11 @@ impl MusicApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .role(gpui_kit::accesskit::Role::Dialog)
             .aria_label(title)
-            .w(px(if wide_modal { 520. } else { 448. }))
+            .w(px(match &overlay {
+                Overlay::Shortcuts => 680.,
+                _ if wide_modal => 520.,
+                _ => 448.,
+            }))
             .max_h((window.viewport_size().height - px(48.)).min(px(600.)))
             .overflow_y_scroll()
             .p_6()
@@ -77,8 +86,14 @@ impl MusicApp {
             .flex()
             .flex_col()
             .gap_3();
+        // The button that carries out the dialog, placed beside the one that dismisses it.
+        let mut action = None;
         match overlay {
-            Overlay::RestoreBackup => content = content.child(self.render_backup_review(cx)),
+            Overlay::RestoreBackup => {
+                let (body, restore) = self.render_backup_review(cx);
+                content = content.child(body);
+                action = restore;
+            }
             Overlay::SignalPath => {
                 content = content.child(
                     div()
@@ -341,160 +356,48 @@ impl MusicApp {
                     );
                 }
             }
-            Overlay::CreateSmartPlaylist => {
-                let query_val = self.smart_query.read(cx).value().to_string();
-                let name_val = self.smart_name.read(cx).value().to_string();
-                let smart = mixdio_core::smart::Query::parse(&query_val);
-                let match_count = self
-                    .snapshot
-                    .songs
-                    .iter()
-                    .filter(|s| smart.matches(s))
-                    .count();
-                let mut chips = div().flex().flex_wrap().gap_2();
-                for (i, (label, expr)) in [
-                    ("Hi-Res", "hires:true"),
-                    ("Lossless", "lossless:true"),
-                    ("DSD", "dsd:true"),
-                    ("CUE", "cue:true"),
-                    ("FLAC", "format:flac"),
-                    ("96 kHz+", "rate>=96000"),
-                    ("24-bit+", "bits>=24"),
-                    ("No RG", "rg:missing"),
-                    ("Unplayed", "unplayed:true"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let active_chip = query_val.contains(expr);
-                    chips = chips.child(
-                        div()
-                            .id(("smart-chip", i))
-                            .cursor_pointer()
-                            .px_3()
-                            .py(px(3.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if active_chip {
-                                cx.theme().primary
-                            } else {
-                                palette.hairline
-                            })
-                            .bg(if active_chip {
-                                cx.theme().primary.opacity(0.18)
-                            } else {
-                                palette.pill
-                            })
-                            .hover(|h| h.bg(palette.card_high))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active_chip {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().foreground
-                            })
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let existing = this.smart_query.read(cx).value().trim().to_owned();
-                                let next = if existing.is_empty() {
-                                    expr.to_owned()
-                                } else if existing.contains(expr) {
-                                    existing
-                                } else {
-                                    format!("{existing} {expr}")
-                                };
-                                this.smart_query
-                                    .update(cx, |input, cx| input.set_value(next, window, cx));
-                                cx.notify();
-                            })),
-                    );
-                }
+            Overlay::SmartMix(id) => {
+                let (body, save) = self.render_smart_mix(id, cx);
+                content = content.child(body);
+                action = Some(save);
+            }
+            Overlay::Shortcuts => {
                 content = content
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::EXTRA_BOLD)
-                            .child("New Smart Mix"),
+                            .child("Keyboard shortcuts"),
+                    )
+                    .child(settings::shortcut_list(palette, cx));
+            }
+            Overlay::ClearListening => {
+                content = content
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child("Clear listening history?"),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("Dynamic offline playlist evaluated against your local collection using space-separated rules."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Name"),
-                            )
-                            .child(inputs::field(&self.smart_name)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Query rules"),
-                            )
-                            .child(inputs::field(&self.smart_query)),
-                    )
-                    .child(chips)
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_xs()
-                            .text_color(palette.emerald)
-                            .child(format!(
-                                "Matches {match_count} {} in your library right now",
-                                if match_count == 1 { "track" } else { "tracks" }
-                            )),
-                    )
-                    .child(
-                        Button::new("confirm-create-smart")
-                            .primary()
-                            .rounded_full()
-                            .label("Create smart mix")
-                            .disabled(name_val.trim().is_empty() || query_val.trim().is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let name = this.smart_name.read(cx).value().trim().to_owned();
-                                let query = this.smart_query.read(cx).value().trim().to_owned();
-                                if name.is_empty() || query.is_empty() {
-                                    return;
-                                }
-                                let slug: String = name
-                                    .to_lowercase()
-                                    .chars()
-                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                                    .collect();
-                                let id = format!(
-                                    "custom:{slug}-{}",
-                                    this.preferences.smart_playlists.len() + 1
-                                );
-                                this.preferences.smart_playlists.push(
-                                    mixdio_core::smart::SmartPlaylist {
-                                        id: id.clone(),
-                                        name,
-                                        query,
-                                        builtin: false,
-                                    },
-                                );
-                                this.persist_modes();
-                                this.close_overlay(window, cx);
-                                this.navigate(Page::SmartPlaylist(id), window, cx);
-                            })),
+                            .child("This forgets every play, including play counts and recently played tracks. Favorites and playlists stay. It cannot be undone."),
                     );
+                action = Some(
+                    Button::new("confirm-clear-listening")
+                        .danger()
+                        .rounded_full()
+                        .label("Clear history")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.send_library(LibraryCommand::ClearListening);
+                            this.status = "Listening history cleared.".into();
+                            this.close_overlay(window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
             }
             Overlay::CloseUnsaved => {
                 content = content
@@ -509,18 +412,19 @@ impl MusicApp {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child("Your edits have not been saved."),
-                    )
-                    .child(
-                        Button::new("discard-and-close")
-                            .danger()
-                            .rounded_full()
-                            .label("Discard edits and close")
-                            .on_click(cx.listener(|this, _, window, _| {
-                                this.metadata = None;
-                                this.lyric_editor = None;
-                                window.remove_window();
-                            })),
                     );
+                action = Some(
+                    Button::new("discard-and-close")
+                        .danger()
+                        .rounded_full()
+                        .label("Discard edits and close")
+                        .on_click(cx.listener(|this, _, window, _| {
+                            this.metadata = None;
+                            this.lyric_editor = None;
+                            window.remove_window();
+                        }))
+                        .into_any_element(),
+                );
             }
             Overlay::SleepTimer => {
                 content = content
@@ -569,24 +473,24 @@ impl MusicApp {
                 }
                 content = content.child(durations);
                 if self.sleep_timer.is_some() {
-                    content = content
-                        .child(
-                            div()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_xs()
-                                .text_color(cx.theme().primary)
-                                .child(format!("Active: {}", self.timer_label)),
-                        )
-                        .child(
-                            Button::new("cancel-timer")
-                                .rounded_full()
-                                .label("Cancel timer")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cancel_timer();
-                                    this.close_overlay(window, cx);
-                                    cx.notify();
-                                })),
-                        );
+                    content = content.child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(cx.theme().primary)
+                            .child(format!("Active: {}", self.timer_label)),
+                    );
+                    action = Some(
+                        Button::new("cancel-timer")
+                            .rounded_full()
+                            .label("Cancel timer")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_timer();
+                                this.close_overlay(window, cx);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
                 }
             }
             Overlay::DiscardEdits(page, back) => {
@@ -602,31 +506,34 @@ impl MusicApp {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child("Your edits have not been saved."),
-                    )
-                    .child(
-                        Button::new("discard-metadata")
-                            .danger()
-                            .rounded_full()
-                            .label("Discard changes")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.metadata = None;
-                                this.lyric_editor = None;
-                                this.close_overlay(window, cx);
-                                if back {
-                                    this.go_back(window, cx);
-                                } else {
-                                    this.navigate(page.clone(), window, cx);
-                                }
-                            })),
                     );
+                action = Some(
+                    Button::new("discard-metadata")
+                        .danger()
+                        .rounded_full()
+                        .label("Discard changes")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.metadata = None;
+                            this.lyric_editor = None;
+                            this.close_overlay(window, cx);
+                            if back {
+                                this.go_back(window, cx);
+                            } else {
+                                this.navigate(page.clone(), window, cx);
+                            }
+                        }))
+                        .into_any_element(),
+                );
             }
-            Overlay::CreatePlaylist | Overlay::RenamePlaylist(_) => {
+            Overlay::CreatePlaylist | Overlay::RenamePlaylist(_) | Overlay::SaveQueue => {
                 let renaming = matches!(overlay, Overlay::RenamePlaylist(_));
                 content =
                     content
                         .child(div().text_xl().font_weight(FontWeight::EXTRA_BOLD).child(
                             if renaming {
                                 "Rename playlist"
+                            } else if matches!(overlay, Overlay::SaveQueue) {
+                                "Save queue as playlist"
                             } else {
                                 "New playlist"
                             },
@@ -637,21 +544,20 @@ impl MusicApp {
                                 .text_color(cx.theme().muted_foreground)
                                 .child("A place for your favorite local tracks."),
                         )
-                        .child(inputs::field(&self.playlist_name))
-                        .child(
-                            Button::new("confirm-create-playlist")
-                                .primary()
-                                .rounded_full()
-                                .label(if renaming {
-                                    "Save changes"
-                                } else {
-                                    "Create playlist"
-                                })
-                                .disabled(self.playlist_name.read(cx).value().trim().is_empty())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.save_playlist(window, cx)
-                                })),
-                        );
+                        .child(inputs::field(&self.playlist_name));
+                action = Some(
+                    Button::new("confirm-create-playlist")
+                        .primary()
+                        .rounded_full()
+                        .label(if renaming {
+                            "Save changes"
+                        } else {
+                            "Create playlist"
+                        })
+                        .disabled(self.playlist_name.read(cx).value().trim().is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| this.save_playlist(window, cx)))
+                        .into_any_element(),
+                );
             }
 
             Overlay::RelocateFolder(_) => {
@@ -669,17 +575,18 @@ impl MusicApp {
                             .text_color(cx.theme().muted_foreground)
                             .child("Choose the new location for this folder. Tracks found at matching relative paths keep their playlists and favorites."),
                     )
-                    .child(inputs::field(&self.relocate_path))
-                    .child(
-                        Button::new("confirm-relocate")
-                            .primary()
-                            .rounded_full()
-                            .label("Save and scan")
-                            .disabled(self.scanning || empty)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_relocate_folder(window, cx)
-                            })),
-                    );
+                    .child(inputs::field(&self.relocate_path));
+                action = Some(
+                    Button::new("confirm-relocate")
+                        .primary()
+                        .rounded_full()
+                        .label("Save and scan")
+                        .disabled(self.scanning || empty)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_relocate_folder(window, cx)
+                        }))
+                        .into_any_element(),
+                );
             }
 
             Overlay::Reset(all) => {
@@ -695,20 +602,21 @@ impl MusicApp {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child("Playlists, favorites and play counts will be removed. Your music files remain untouched."),
-                    )
-                    .child(
-                        Button::new("confirm-reset")
-                            .danger()
-                            .rounded_full()
-                            .label("Reset library")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.queue.clear();
-                                this.stop();
-                                this.send_library(LibraryCommand::Reset(all));
-                                this.close_overlay(window, cx);
-                                cx.notify();
-                            })),
                     );
+                action = Some(
+                    Button::new("confirm-reset")
+                        .danger()
+                        .rounded_full()
+                        .label("Reset library")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.queue.clear();
+                            this.stop();
+                            this.send_library(LibraryCommand::Reset(all));
+                            this.close_overlay(window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
             }
             Overlay::Details(song) => {
                 let fmt_opt = |value: Option<u32>, suffix: &str| match value {
@@ -1004,18 +912,19 @@ impl MusicApp {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child("This removes the playlist. Your music files remain untouched."),
-                    )
-                    .child(
-                        Button::new("confirm-delete")
-                            .danger()
-                            .rounded_full()
-                            .label("Delete playlist")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_library(LibraryCommand::DeletePlaylist(id));
-                                this.close_overlay(window, cx);
-                                cx.notify();
-                            })),
                     );
+                action = Some(
+                    Button::new("confirm-delete")
+                        .danger()
+                        .rounded_full()
+                        .label("Delete playlist")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_playlist(id);
+                            this.close_overlay(window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
             }
             Overlay::RemoveFolder(root) => {
                 content = content
@@ -1037,29 +946,39 @@ impl MusicApp {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child("Tracks unique to this folder will leave your library and playlists. Files on disk remain untouched."),
-                    )
-                    .child(
-                        Button::new("confirm-remove-folder")
-                            .danger()
-                            .rounded_full()
-                            .label("Remove folder")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_library(LibraryCommand::RemoveFolder(root.clone()));
-                                this.close_overlay(window, cx);
-                                cx.notify();
-                            })),
                     );
+                action = Some(
+                    Button::new("confirm-remove-folder")
+                        .danger()
+                        .rounded_full()
+                        .label("Remove folder")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send_library(LibraryCommand::RemoveFolder(root.clone()));
+                            this.close_overlay(window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
             }
         }
         content = content.child(
-            Button::new("close-overlay")
-                .ghost()
-                .rounded_full()
-                .label(dismiss_label)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_overlay(window, cx);
-                    cx.notify();
-                })),
+            div()
+                .mt_2()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("close-overlay")
+                        .ghost()
+                        .rounded_full()
+                        .px_4()
+                        .label(dismiss_label)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_overlay(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .children(action),
         );
         let content = content
             .track_scroll(&self.overlay_scroll)
