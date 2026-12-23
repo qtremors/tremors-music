@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
-//! Refined Dark Studio desktop composition: Sidebar + Main Canvas + Edge-to-Edge Bottom Now Playing Dock.
+//! Desktop composition: a full-height sidebar, the page, an optional side panel, and a dock that
+//! floats over the page.
 
 mod checkup;
 mod filters;
@@ -19,8 +20,12 @@ mod rows;
 mod settings;
 mod sidebar;
 mod smart_mix;
+mod view_options;
 
-use super::*;
+use super::{panels::show, *};
+
+/// Height of a track in the side panel's queue.
+const DRAWER_ROW: f32 = 54.;
 
 impl MusicApp {
     fn render_drawer_track(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -32,7 +37,7 @@ impl MusicApp {
         div()
             .id(("drawer-q-item", index))
             .w_full()
-            .h(px(54.))
+            .h(px(DRAWER_ROW))
             .px_2()
             .rounded_xl()
             .cursor_pointer()
@@ -86,8 +91,10 @@ impl MusicApp {
             .into_any_element()
     }
 
-    fn render_right_drawer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mode = self.right_drawer?;
+    pub(in crate::ui) fn render_right_drawer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(mode) = self.right_drawer else {
+            return div().into_any_element();
+        };
         let palette = self.studio_palette();
         let active_tint = self.active_artwork_tint(cx);
         let light = self.preferences.light_theme;
@@ -284,26 +291,33 @@ impl MusicApp {
                         .child(self.queue_menu("drawer-queue-menu", cx));
                     list_col = list_col.child(up_next_header);
 
-                    // Follow the playing track without fighting manual scrolling.
+                    // The current track is shown above, and played ones stay on the queue page.
+                    let first = current_idx.map_or(0, |index| index + 1);
                     if self.drawer_position != current_idx {
                         self.drawer_position = current_idx;
-                        if let Some(index) = current_idx {
-                            self.drawer_queue_scroll
-                                .scroll_to_item(index, ScrollStrategy::Center);
-                        }
+                        self.drawer_queue_scroll
+                            .scroll_to_item(0, ScrollStrategy::Top);
                     }
+                    let left = self.queue.len().saturating_sub(first);
+                    // Blank rows let the last track scroll clear of the dock.
+                    let ending = (columns::DOCK_SPACE / DRAWER_ROW).ceil() as usize;
                     let view = cx.entity().downgrade();
-                    let items =
-                        uniform_list("drawer-queue", self.queue.len(), move |range, _, cx| {
-                            view.update(cx, |this, cx| {
-                                range
-                                    .map(|index| this.render_drawer_track(index, cx))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
+                    let items = uniform_list("drawer-queue", left + ending, move |range, _, cx| {
+                        view.update(cx, |this, cx| {
+                            range
+                                .map(|index| {
+                                    if index < left {
+                                        this.render_drawer_track(first + index, cx)
+                                    } else {
+                                        div().h(px(DRAWER_ROW)).into_any_element()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
                         })
-                        .track_scroll(&self.drawer_queue_scroll)
-                        .size_full();
+                        .unwrap_or_default()
+                    })
+                    .track_scroll(&self.drawer_queue_scroll)
+                    .size_full();
                     list_col = list_col.child(
                         div()
                             .relative()
@@ -323,6 +337,7 @@ impl MusicApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_5()
+                    .pb(px(columns::DOCK_SPACE + 16.))
                     .flex()
                     .flex_col()
                     .gap_3();
@@ -411,166 +426,221 @@ impl MusicApp {
             }
         };
 
+        div()
+            .size_full()
+            .bg(palette.card)
+            .border_l_1()
+            .border_color(palette.hairline)
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    pub(in crate::ui) fn render_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let header = self.render_header(window, cx);
+        let content = self.render_content(window, cx);
+        let content = motion::enter(
+            div().flex_1().min_h_0().flex().flex_col().child(content),
+            ("page-enter", self.page_revision),
+            self.preferences.reduce_motion,
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().background)
+            .child(header)
+            .child(content)
+            .into_any_element()
+    }
+
+    /// Progress, results, and errors float above the dock instead of moving the page.
+    fn render_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let busy = self.scanning || self.rg_progress.is_some();
+        let worth_showing = !self.status.is_empty()
+            && self.status != "Your library is ready."
+            && self.status != "Add a music folder to get started.";
+        if !busy && self.warnings.is_empty() && !worth_showing {
+            return None;
+        }
+        let palette = self.studio_palette();
+        let notice = div()
+            .occlude()
+            .max_w(px(620.))
+            .min_w_0()
+            .pl_4()
+            .pr_2()
+            .py_1()
+            .min_h(px(40.))
+            .rounded_xl()
+            .bg(palette.card_high)
+            .border_1()
+            .border_color(palette.outline)
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.status.clone()),
+            )
+            .when(busy, |d| {
+                d.child(
+                    Button::new("status-cancel-scan")
+                        .ghost()
+                        .small()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.library.cancel.store(true, Ordering::Relaxed)
+                        })),
+                )
+            })
+            .when(!self.warnings.is_empty(), |d| {
+                d.child(
+                    Button::new("show-warnings")
+                        .ghost()
+                        .small()
+                        .label(count_label(self.warnings.len(), "warning"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Page::Folders, window, cx)
+                        })),
+                )
+            })
+            .when(self.can_undo_notice(), |d| {
+                d.child(
+                    Button::new("undo-notice")
+                        .ghost()
+                        .small()
+                        .label("Undo")
+                        .tooltip("Undo · Ctrl+Z")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.undo_last();
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!busy && !self.status.is_empty(), |d| {
+                d.child(
+                    Button::new("dismiss-status")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::X).size_3())
+                        .accessibility_label("Dismiss notice")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.status.clear();
+                            cx.notify();
+                        })),
+                )
+            });
         Some(
             div()
-                .w(px(columns::DRAWER_WIDTH))
-                .flex_shrink_0()
-                .h_full()
-                .bg(palette.card)
-                .border_l_1()
-                .border_color(palette.hairline)
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(columns::DOCK_SPACE))
+                .px_4()
                 .flex()
-                .flex_col()
-                .child(header)
-                .child(body)
+                .justify_center()
+                .child(notice)
                 .into_any_element(),
         )
+    }
+
+    /// The window without fullscreen: the sidebar, then the page and side panel with the dock
+    /// floating over both.
+    fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let side = |width: f32| {
+            StyleRefinement::default()
+                .w(px(width))
+                .h_full()
+                .flex_shrink_0()
+        };
+        // A list draws here, so that its entries can be reused one by one.
+        let page = if self.page_has_cells() {
+            self.panels.hide(&[&self.panels.page], cx);
+            let page = self.render_page(window, cx);
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(page)
+                .into_any_element()
+        } else {
+            self.clear_cells(cx);
+            let style = StyleRefinement::default().flex_1().min_w_0().h_full();
+            show(&self.panels.page, style, window)
+        };
+        let (dock_right, dock_width) = self.dock_frame(window);
+        let dock = StyleRefinement::default()
+            .w(px(dock_width))
+            .h(px(columns::DOCK_SPACE));
+        let panels = &self.panels;
+        let workspace = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(show(&panels.sidebar, side(columns::SIDEBAR_WIDTH), window))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .child(page)
+                    .when(self.right_drawer.is_some(), |d| {
+                        d.child(show(&panels.drawer, side(columns::DRAWER_WIDTH), window))
+                    })
+                    .children(self.render_notice(cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right(px(dock_right))
+                            .child(show(&panels.dock, dock, window)),
+                    ),
+            );
+        if self.right_drawer.is_none() {
+            self.panels.hide(&[&self.panels.drawer], cx);
+        }
+        self.panels.hide(&[&self.panels.fullscreen], cx);
+        workspace
     }
 }
 
 impl Render for MusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        covers::begin_frame(cx);
         if self.right_drawer != Some(RightDrawer::Queue) {
             // Reopening the panel starts at the playing track.
             self.drawer_position = None;
         }
-        self.gallery_columns = ((f32::from(window.viewport_size().width)
-            - columns::SIDEBAR_WIDTH
-            - 48.
-            - self.drawer_width())
-            / 196.)
-            .floor()
-            .clamp(3., 6.) as usize;
+        covers::begin_frame(cx.entity_id(), cx);
         let overlay = self.render_overlay(window, cx);
-        let (chrome, immersive) = if self.immersive {
-            (
-                None,
-                self.render_fullscreen(window, cx).map(|content| {
-                    motion::enter(
-                        div().flex_1().min_h_0().flex().flex_col().child(content),
-                        "fullscreen-enter",
-                        self.preferences.reduce_motion,
-                    )
-                }),
-            )
-        } else {
-            let header = self.render_header(cx);
-            let content = self.render_content(window, cx);
-            let content = div().flex_1().min_h_0().flex().flex_col().child(content);
-            let content = motion::enter(
-                content,
-                ("page-enter", self.page_revision),
-                self.preferences.reduce_motion,
+        let content = if self.immersive {
+            let panels = &self.panels;
+            panels.hide(
+                &[&panels.sidebar, &panels.page, &panels.drawer, &panels.dock],
+                cx,
             );
-            let sidebar = self.render_sidebar(window, cx);
-            let right_drawer = self.render_right_drawer(cx);
-            let player = self.render_player(cx);
-            let palette = self.studio_palette();
-            let show_status = self.scanning
-                || self.rg_progress.is_some()
-                || !self.warnings.is_empty()
-                || (!self.status.is_empty()
-                    && self.status != "Your library is ready."
-                    && self.status != "Add a music folder to get started.");
-            let status_bar = show_status.then(|| {
-                div()
-                    .px_6()
-                    .py_1()
-                    .bg(palette.card)
-                    .border_t_1()
-                    .border_color(palette.hairline)
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.status.clone()),
-                    )
-                    .when(self.scanning || self.rg_progress.is_some(), |d| {
-                        d.child(
-                            Button::new("status-cancel-scan")
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    this.library.cancel.store(true, Ordering::Relaxed)
-                                })),
-                        )
-                    })
-                    .when(!self.warnings.is_empty(), |d| {
-                        d.child(
-                            Button::new("show-warnings")
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .label(format!("{} warnings", self.warnings.len()))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.navigate(Page::Folders, window, cx)
-                                })),
-                        )
-                    })
-                    .when(self.can_undo_notice(), |d| {
-                        d.child(
-                            Button::new("undo-notice")
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .label("Undo")
-                                .tooltip("Undo · Ctrl+Z")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.undo_last();
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!self.scanning && self.rg_progress.is_none(), |d| {
-                        d.child(
-                            Button::new("dismiss-status")
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .icon(Icon::new(IconName::X).size_3())
-                                .accessibility_label("Dismiss notice")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.status.clear();
-                                    cx.notify();
-                                })),
-                        )
-                    })
-            });
-
-            let workspace = div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(sidebar)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .bg(cx.theme().background)
-                        .child(header)
-                        .child(content)
-                        .children(status_bar),
-                )
-                .children(right_drawer);
-            let chrome = div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(workspace)
-                .child(player);
-            (Some(chrome), None)
+            let fullscreen = show(
+                &panels.fullscreen,
+                StyleRefinement::default().size_full(),
+                window,
+            );
+            self.clear_cells(cx);
+            div().flex_1().min_h_0().child(fullscreen)
+        } else {
+            self.render_workspace(window, cx)
         };
 
         div()
@@ -707,8 +777,7 @@ impl Render for MusicApp {
                 }
                 cx.notify();
             }))
-            .children(chrome)
-            .children(immersive)
+            .child(content)
             .children(overlay)
     }
 }

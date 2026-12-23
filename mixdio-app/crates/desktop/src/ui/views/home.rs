@@ -12,19 +12,8 @@ impl MusicApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.studio_palette();
-        let columns = self.gallery_columns;
-        let drawer_w = if self.right_drawer.is_some() {
-            320.
-        } else {
-            0.
-        };
-        let card_width = ((f32::from(window.viewport_size().width)
-            - 236.
-            - drawer_w
-            - 64.
-            - (columns - 1) as f32 * 14.)
-            / columns as f32)
-            .max(148.);
+        let grid = self.grid(window, Layout::Grid);
+        let card_width = grid.cell;
         let mut body = div()
             .id("home-content")
             .flex_1()
@@ -32,7 +21,7 @@ impl MusicApp {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .px_6()
-            .pb_8()
+            .pb(px(columns::DOCK_SPACE + 16.))
             .flex()
             .flex_col()
             .gap_7();
@@ -208,7 +197,7 @@ impl MusicApp {
                             .tooltip(label)
                             .accessibility_label(label)
                             .disabled(
-                                section.rows.len() <= columns
+                                section.rows.len() <= grid.columns
                                     || (direction < 0. && scroll.offset().x >= px(-0.5))
                                     || (direction > 0.
                                         && scroll.max_offset().x > px(0.)
@@ -217,8 +206,9 @@ impl MusicApp {
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
                                     let mut offset = handle.offset();
-                                    offset.x = (offset.x - px(direction * (card_width + 14.) * 2.))
-                                        .clamp(-handle.max_offset().x, px(0.));
+                                    offset.x = (offset.x
+                                        - px(direction * (card_width + grid.gap) * 2.))
+                                    .clamp(-handle.max_offset().x, px(0.));
                                     handle.set_offset(offset);
                                     cx.notify();
                                 },
@@ -242,7 +232,7 @@ impl MusicApp {
                 .w_full()
                 .flex()
                 .items_start()
-                .gap_3()
+                .gap(px(grid.gap))
                 .pb_3()
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
@@ -257,6 +247,7 @@ impl MusicApp {
                             item: index,
                             section: section_index,
                         },
+                        card_width,
                         window,
                         cx,
                     ),
@@ -294,7 +285,7 @@ impl MusicApp {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .px_8()
-            .pb_8()
+            .pb(px(columns::DOCK_SPACE + 16.))
             .child({
                 let mut inner = div()
                     .w_full()

@@ -161,6 +161,8 @@ impl MusicApp {
         #[cfg(any(windows, target_os = "linux"))]
         let output_devices = audio::output::list_output_devices();
         Self {
+            panels: panels::Panels::new(cx),
+            cells: panels::Cells::default(),
             backup_review: None,
             selection_mode: false,
             selected_songs: Default::default(),
@@ -259,6 +261,7 @@ impl MusicApp {
             lyric_plain_lines: Arc::new(Vec::new()),
             lyrics_source: None,
             lyric_follow: true,
+            lyric_tools: false,
             lyric_index: None,
             lyric_lines: Arc::new(Vec::new()),
             media,
@@ -330,7 +333,7 @@ impl MusicApp {
                     self.status = "Library curation restored.".into();
                     self.warnings = warnings;
                     if let Some(preferences) = preferences {
-                        self.preferences = preferences;
+                        self.preferences = *preferences;
                         self.initialize_sound(window, cx);
                         self.minimum_duration.update(cx, |input, cx| {
                             input.set_value(
@@ -720,52 +723,47 @@ impl MusicApp {
         {
             self.save_preferences();
         }
+        // Following the song redraws lyrics and the dock only, not the whole window.
+        let mut lyrics_moved = self.follow_drawer_lyrics();
         if self.page == Page::Lyrics || self.immersive {
             let active = active_line(&self.lyric_lines, self.lyric_position());
             if active != self.lyric_index {
-                for index in self.lyric_index.into_iter().chain(active) {
-                    self.lyrics_scroll.remeasure_items(index..index + 1);
-                }
                 self.lyric_index = active;
-                if self.lyric_follow
-                    && let Some(index) = active
-                {
-                    self.lyrics_scroll.scroll_to_reveal_item(index);
-                }
-                changed = true;
+                lyrics_moved = true;
             }
+            // Repaint while words light up one by one.
+            lyrics_moved |= self.position != self.painted_position
+                && self
+                    .lyric_index
+                    .and_then(|index| self.lyric_lines.get(index))
+                    .is_some_and(|line| !line.words.is_empty());
         }
-        changed |= self.follow_drawer_lyrics();
         // Positions arrive ten times a second, but most move the seek bar by less than a pixel.
-        // Repaint for them only when the clock or bar looks different, or while words light up.
-        let timed_words = (self.page == Page::Lyrics || self.immersive)
-            && self.position != self.painted_position
-            && self
-                .lyric_index
-                .and_then(|index| self.lyric_lines.get(index))
-                .is_some_and(|line| !line.words.is_empty());
-        if timed_words || self.position as u64 != self.painted_position as u64 {
-            changed = true;
-        }
+        // Repaint for them only when the clock or bar looks different.
+        let mut moved = lyrics_moved || self.position as u64 != self.painted_position as u64;
         if !self.seeking {
             let percent = if self.duration > 0. {
                 ((self.position / self.duration) * 100.).clamp(0., 100.) as f32
             } else {
                 0.
             };
-            let current_percent = match self.seek.read(cx).value() {
+            let shown = match self.seek.read(cx).value() {
                 SliderValue::Single(v) => v,
                 SliderValue::Range(v, _) => v,
             };
-            if changed || (current_percent - percent).abs() > 0.2 {
+            if changed || moved || (shown - percent).abs() > 0.2 {
                 self.seek
                     .update(cx, |slider, cx| slider.set_value(percent, window, cx));
-                changed = true;
+                moved = true;
             }
         }
-        if changed {
+        if changed || moved {
             self.painted_position = self.position;
+        }
+        if changed {
             cx.notify();
+        } else if moved {
+            self.position_moved(lyrics_moved, cx);
         }
     }
 }

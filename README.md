@@ -38,8 +38,8 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 ## Features
 
 - **Library home:** Rediscover recently added albums, records in your rotation, and your own playlists, all drawn from music on your device.
-- **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Open album details, switch between an artist’s albums and songs, or use compact song tables with global search and sorting.
-- **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the compact bottom dock. Use the grouped sidebar to move through your library.
+- **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Every list can be shown as large, medium, or small covers, a list, or a compact list, sorted by up to 17 properties in either direction, with the columns you choose. Each page remembers its view.
+- **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the floating dock. Fullscreen shows artwork and lyrics side by side. Use the grouped sidebar to move through your library.
 - **Music folders:** Browse indexed directories and subfolders, play a whole subtree, or choose folders with a native picker or typed paths. Scan incrementally, watch for changes, cancel scans, and relocate folders while retaining matching records.
 - **Playback:** Pure-Rust universal audio decoding (FLAC, ALAC, WAV, AIFF, CAF, WavPack, Monkey’s Audio, DSD `.dsf`/`.dff`, Opus, Ogg Vorbis, MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets), gapless preloading, Shared/Exclusive output, Rubato Sinc resampling, 64-bit Graphic & Parametric EQ with AutoEQ `.txt` import, BS2B crossfeed, preamp, balance, and 0.5–2× speed.
 - **Queues and playlists:** Select multiple songs for queue, playlist, and favorite actions. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.

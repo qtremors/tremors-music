@@ -98,11 +98,7 @@ impl MusicApp {
             .into_any_element()
     }
 
-    pub(in crate::ui) fn render_sidebar(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(in crate::ui) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.studio_palette();
         let mut navigation = div()
             .id("library-navigation")
@@ -238,9 +234,7 @@ impl MusicApp {
         };
 
         div()
-            .w(px(columns::SIDEBAR_WIDTH))
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
             .bg(cx.theme().sidebar)

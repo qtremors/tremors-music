@@ -18,6 +18,7 @@ pub mod settings;
 pub mod smart;
 pub mod snapshot;
 pub mod text;
+pub mod views;
 
 mod file_io;
 pub mod metadata;

@@ -96,7 +96,7 @@ pub enum LibraryEvent {
     Snapshot(Arc<Snapshot>),
     BackupLoaded(Box<crate::backup::Backup>),
     BackupRestored {
-        preferences: Option<Preferences>,
+        preferences: Option<Box<Preferences>>,
         warnings: Vec<String>,
     },
     ScanStarted,

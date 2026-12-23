@@ -80,7 +80,7 @@ impl MusicApp {
             .bg(palette.card)
             .border_1()
             .border_color(palette.hairline)
-            .shadow(theme::StudioPalette::dock_shadow(
+            .shadow(theme::StudioPalette::dialog_shadow(
                 self.preferences.light_theme,
             ))
             .flex()

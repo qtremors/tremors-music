@@ -7,7 +7,15 @@ use super::*;
 
 impl MusicApp {
     pub(in crate::ui) fn play_visible(&mut self, shuffle: bool, cx: &mut Context<Self>) {
-        let songs = self.visible_songs();
+        self.play_songs(self.visible_songs(), shuffle, cx);
+    }
+
+    pub(in crate::ui) fn play_songs(
+        &mut self,
+        songs: Vec<Arc<Song>>,
+        shuffle: bool,
+        cx: &mut Context<Self>,
+    ) {
         if songs.is_empty() {
             return;
         }
@@ -20,7 +28,11 @@ impl MusicApp {
         cx.notify();
     }
 
-    pub(in crate::ui) fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::ui) fn render_header(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.studio_palette();
         let light = self.preferences.light_theme;
 
@@ -144,7 +156,7 @@ impl MusicApp {
                 "{} curated locally",
                 count_label(self.snapshot.playlists.len(), "playlist")
             ),
-            Page::Favorites => format!("{track_count} · {}", duration_label(total)),
+            Page::Favorites => format!("{track_count} · {}", total_label(total)),
             Page::Recent => format!("{track_count} · Recently imported"),
             Page::LyricsEditor(_) => "Plain, LRC, enhanced word-timed LRC, or TTML sidecar".into(),
             Page::Metadata(_) => "Native file tags & embedded artwork".into(),
@@ -173,7 +185,7 @@ impl MusicApp {
                         .find(|sp| sp.id == *id)
                         .map(|sp| sp.query)
                         .unwrap_or_default();
-                format!("{track_count} · {} · {query_str}", duration_label(total))
+                format!("{track_count} · {} · {query_str}", total_label(total))
             }
             Page::Album(..) => {
                 let mut metadata = Vec::new();
@@ -189,35 +201,28 @@ impl MusicApp {
                     }
                 }
                 metadata.push(track_count);
-                metadata.push(duration_label(total));
+                metadata.push(total_label(total));
                 metadata.join(" · ")
             }
             Page::Artist(_) => format!(
                 "{} · {track_count}",
                 count_label(self.artist_collections.len(), "album")
             ),
-            _ => format!("{track_count} · {}", duration_label(total)),
+            _ => format!("{track_count} · {}", total_label(total)),
         };
 
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
         if count > 0 {
             actions = actions
                 .child(
-                    div()
+                    Button::new("play-all")
+                        .primary()
                         .rounded_full()
-                        .shadow(theme::StudioPalette::glow_shadow(cx.theme().primary))
-                        .child(
-                            Button::new("play-all")
-                                .primary()
-                                .rounded_full()
-                                .small()
-                                .px_4()
-                                .label("Play")
-                                .icon(Icon::new(IconName::Play).size_3())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.play_visible(false, cx)),
-                                ),
-                        ),
+                        .small()
+                        .px_4()
+                        .label("Play")
+                        .icon(crate::ui::assets::Solid::Play.icon().size_3())
+                        .on_click(cx.listener(|this, _, _, cx| this.play_visible(false, cx))),
                 )
                 .child(
                     Button::new("shuffle-all")
@@ -306,132 +311,8 @@ impl MusicApp {
             );
         }
 
-        // A mix that chooses its own order would ignore this menu.
-        let ordered_mix = matches!(&self.page, Page::SmartPlaylist(id)
-            if mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
-                .iter()
-                .any(|mix| mix.id == *id
-                    && mixdio_core::smart::Query::parse(&mix.query).is_ordered()));
-        if matches!(
-            self.page,
-            Page::Library
-                | Page::Favorites
-                | Page::Artist(_)
-                | Page::Genre(_)
-                | Page::SmartPlaylist(_)
-        ) && count > 0
-            && !ordered_mix
-            && !(matches!(self.page, Page::Artist(_)) && self.show_artist_albums)
-        {
-            let view = cx.entity().downgrade();
-            actions = actions.child(div().flex_1()).child(
-                Button::new("sort")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .label(format!(
-                        "{} {}",
-                        self.preferences.sort.label(),
-                        if self.preferences.descending {
-                            "↓"
-                        } else {
-                            "↑"
-                        }
-                    ))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for sort in SongSort::ALL {
-                            let view = view.clone();
-                            menu = menu.item(PopupMenuItem::new(sort.label()).on_click(
-                                move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.preferences.sort = sort;
-                                        this.save_preferences_soon();
-                                        this.rebuild();
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::new("Reverse order").on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.preferences.descending = !this.preferences.descending;
-                                    this.save_preferences_soon();
-                                    this.rebuild();
-                                    cx.notify();
-                                });
-                            }),
-                        )
-                    }),
-            );
-        }
-
-        if self.page == Page::Albums && !self.rows.is_empty() {
-            let view = cx.entity().downgrade();
-            actions = actions.child(div().flex_1()).child(
-                Button::new("album-sort")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .label(format!(
-                        "{} {}",
-                        self.preferences.album_sort.label(),
-                        if self.preferences.albums_descending {
-                            "↓"
-                        } else {
-                            "↑"
-                        }
-                    ))
-                    .accessibility_label("Sort albums")
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for sort in AlbumSort::ALL {
-                            let view = view.clone();
-                            menu = menu.item(PopupMenuItem::new(sort.label()).on_click(
-                                move |_, _, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        // Newest first is what a date sort is usually for.
-                                        if this.preferences.album_sort != sort {
-                                            this.preferences.albums_descending =
-                                                matches!(sort, AlbumSort::Year | AlbumSort::Added);
-                                        }
-                                        this.preferences.album_sort = sort;
-                                        this.save_preferences_soon();
-                                        this.rebuild();
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        let view = view.clone();
-                        menu.item(
-                            PopupMenuItem::new("Reverse order").on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.preferences.albums_descending =
-                                        !this.preferences.albums_descending;
-                                    this.save_preferences_soon();
-                                    this.rebuild();
-                                    cx.notify();
-                                });
-                            }),
-                        )
-                    }),
-            );
-        }
-
         if self.page == Page::Playlists {
             actions = actions
-                .child(
-                    Button::new("import-playlist")
-                        .small()
-                        .rounded_full()
-                        .label("Import M3U")
-                        .disabled(self.picking_file)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.pick_file(file_tasks::FileTask::ImportPlaylist);
-                            cx.notify();
-                        })),
-                )
                 .child(
                     Button::new("page-new-playlist")
                         .primary()
@@ -446,7 +327,26 @@ impl MusicApp {
                             this.open_overlay(Overlay::CreatePlaylist, window, cx);
                             cx.notify();
                         })),
+                )
+                .child(
+                    Button::new("import-playlist")
+                        .small()
+                        .rounded_full()
+                        .label("Import M3U")
+                        .disabled(self.picking_file)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_file(file_tasks::FileTask::ImportPlaylist);
+                            cx.notify();
+                        })),
                 );
+        }
+
+        if self.page == Page::Lyrics && self.queue.current().is_some() {
+            actions = actions
+                .child(self.lyric_tools_button(cx))
+                .when(self.lyric_tools, |row| {
+                    row.child(self.render_lyric_tools(cx))
+                });
         }
 
         if self.page == Page::Queue {
@@ -454,53 +354,50 @@ impl MusicApp {
         }
 
         if matches!(self.page, Page::Artist(_)) {
-            actions = actions
-                .when(self.show_artist_albums, |row| row.child(div().flex_1()))
-                .child(
-                    div()
-                        .p(px(3.))
-                        .rounded_full()
-                        .bg(palette.pill)
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new("artist-albums-tab")
-                                .small()
-                                .rounded_full()
-                                .label("Albums")
-                                .selected(self.show_artist_albums)
-                                .when(self.show_artist_albums, |b| b.primary())
-                                .when(!self.show_artist_albums, |b| b.ghost())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_artist_albums = true;
-                                    this.selection_mode = false;
-                                    this.selected_songs.clear();
-                                    this.page_revision += 1;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("artist-songs-tab")
-                                .small()
-                                .rounded_full()
-                                .label("Songs")
-                                .selected(!self.show_artist_albums)
-                                .when(!self.show_artist_albums, |b| b.primary())
-                                .when(self.show_artist_albums, |b| b.ghost())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_artist_albums = false;
-                                    this.page_revision += 1;
-                                    cx.notify();
-                                })),
-                        ),
-                );
+            actions = actions.child(
+                div()
+                    .p(px(3.))
+                    .rounded_full()
+                    .bg(palette.pill)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("artist-albums-tab")
+                            .small()
+                            .rounded_full()
+                            .label("Albums")
+                            .selected(self.show_artist_albums)
+                            .when(self.show_artist_albums, |b| b.primary())
+                            .when(!self.show_artist_albums, |b| b.ghost())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_artist_albums = true;
+                                this.selection_mode = false;
+                                this.selected_songs.clear();
+                                this.page_revision += 1;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("artist-songs-tab")
+                            .small()
+                            .rounded_full()
+                            .label("Songs")
+                            .selected(!self.show_artist_albums)
+                            .when(!self.show_artist_albums, |b| b.primary())
+                            .when(self.show_artist_albums, |b| b.ghost())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_artist_albums = false;
+                                this.page_revision += 1;
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
 
         if let Page::Playlist(id) = self.page {
             let view = cx.entity().downgrade();
             actions = actions
-                .child(div().flex_1())
                 .child(
                     Button::new("export-playlist")
                         .ghost()
@@ -584,7 +481,7 @@ impl MusicApp {
             );
         }
 
-        if count > 0 && !(matches!(self.page, Page::Artist(_)) && self.show_artist_albums) {
+        if count > 0 && !self.showing_artist_albums() && !self.view().layout.is_grid() {
             actions = actions.child(
                 Button::new("select-tracks")
                     .small()
@@ -695,27 +592,22 @@ impl MusicApp {
                     .text_color(cx.theme().muted_foreground)
                     .child(description),
             )
-            .when(
-                count > 0
-                    || matches!(
-                        self.page,
-                        Page::Albums
-                            | Page::Playlists
-                            | Page::Playlist(_)
-                            | Page::SmartPlaylist(_)
-                            | Page::Artist(_)
-                            | Page::Queue
-                            | Page::Folder(_)
-                    ),
-                |d| d.child(div().mt_3().child(actions)),
-            );
+            .when(self.has_page_actions(), |d| {
+                d.child(div().mt_3().child(actions))
+            });
+        // Order and layout sit at the end of the heading, level with its last line.
+        let options = self.render_view_options(cx);
 
         let hero = if detail {
-            let mut hero_row = div().px_8().pt_4().pb_6().flex().items_end().gap_7();
+            let mut hero_row = div().px_8().pt_4().pb_5().flex().items_end().gap_7();
             if !matches!(self.page, Page::SmartPlaylist(_)) || cover.is_some() {
                 hero_row = hero_row.child(
                     div()
-                        .w(px(if self.gallery_columns < 4 { 132. } else { 172. }))
+                        .w(px(if self.page_width(window) < 800. {
+                            132.
+                        } else {
+                            172.
+                        }))
                         .flex_shrink_0()
                         .child(collection_artwork(
                             cover,
@@ -725,16 +617,17 @@ impl MusicApp {
                         )),
                 );
             }
-            hero_row.child(heading)
+            hero_row.child(heading).children(options)
         } else {
             div()
                 .px_8()
                 .pt_2()
-                .pb_5()
+                .pb_4()
                 .flex()
-                .items_center()
+                .items_end()
                 .gap_6()
                 .child(heading)
+                .children(options)
         };
 
         let mut wrapper = div()
@@ -760,5 +653,19 @@ impl MusicApp {
         }
 
         wrapper.into_any_element()
+    }
+
+    fn has_page_actions(&self) -> bool {
+        self.row_summary.count > 0
+            || matches!(
+                self.page,
+                Page::Playlists
+                    | Page::Playlist(_)
+                    | Page::SmartPlaylist(_)
+                    | Page::Artist(_)
+                    | Page::Queue
+                    | Page::Folder(_)
+                    | Page::Lyrics
+            )
     }
 }

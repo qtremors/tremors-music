@@ -89,7 +89,7 @@ impl MusicApp {
             .min_h_0()
             .overflow_y_scroll()
             .px_8()
-            .pb_8()
+            .pb(px(columns::DOCK_SPACE + 16.))
             .child(content)
             .track_scroll(&self.page_scroll)
             .vertical_scrollbar(&self.page_scroll)
@@ -457,7 +457,7 @@ impl MusicApp {
                                     .ghost()
                                     .small()
                                     .rounded_full()
-                                    .icon(Icon::new(IconName::Play).size_3())
+                                    .icon(crate::ui::assets::Solid::Play.icon().size_3())
                                     .label("Play all")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.play_top_tracks(0);

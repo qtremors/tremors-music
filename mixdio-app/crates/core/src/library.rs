@@ -266,7 +266,9 @@ impl Library {
     }
 
     pub fn preferences(&self) -> Result<Preferences> {
-        read_json_setting(&self.connection, "preferences")
+        let mut preferences: Preferences = read_json_setting(&self.connection, "preferences")?;
+        preferences.adopt_older_sorts();
+        Ok(preferences)
     }
 
     pub fn get_song(&self, id: i64) -> Result<Option<Song>> {

@@ -12,6 +12,8 @@ pub(in crate::ui) struct StudioPalette {
     pub dock: Hsla,
     pub pill: Hsla,
     pub hairline: Hsla,
+    /// Edge of surfaces that float over other content.
+    pub outline: Hsla,
     pub gold: Hsla,
     pub gold_bg: Hsla,
     pub emerald: Hsla,
@@ -19,39 +21,26 @@ pub(in crate::ui) struct StudioPalette {
 }
 
 impl StudioPalette {
-    pub fn artwork_shadow(light: bool) -> Vec<BoxShadow> {
+    /// Lifts dialogs off the dimmed window behind them.
+    pub fn dialog_shadow(light: bool) -> Vec<BoxShadow> {
         vec![BoxShadow {
-            color: if light {
-                hsla(0., 0., 0., 0.16)
-            } else {
-                hsla(0., 0., 0., 0.52)
-            },
-            offset: point(px(0.), px(14.)),
+            color: hsla(0., 0., 0., if light { 0.14 } else { 0.5 }),
+            offset: point(px(0.), px(12.)),
             blur_radius: px(32.),
             spread_radius: px(-4.),
             inset: false,
         }]
     }
 
-    pub fn dock_shadow(light: bool) -> Vec<BoxShadow> {
+    pub fn artwork_shadow(light: bool) -> Vec<BoxShadow> {
         vec![BoxShadow {
             color: if light {
-                hsla(0., 0., 0., 0.12)
+                hsla(0., 0., 0., 0.16)
             } else {
-                hsla(0., 0., 0., 0.55)
+                hsla(0., 0., 0., 0.45)
             },
-            offset: point(px(0.), px(10.)),
-            blur_radius: px(28.),
-            spread_radius: px(-2.),
-            inset: false,
-        }]
-    }
-
-    pub fn glow_shadow(accent: Hsla) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: accent.opacity(0.38),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(18.),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(12.),
             spread_radius: px(-2.),
             inset: false,
         }]
@@ -67,6 +56,7 @@ impl MusicApp {
                 dock: rgb(0xffffff).into(),
                 pill: rgb(0xebebef).into(),
                 hairline: rgba(0x00000014).into(),
+                outline: rgba(0x00000024).into(),
                 gold: rgb(0x9a5c04).into(),
                 gold_bg: rgba(0xd977061e).into(),
                 emerald: rgb(0x15803d).into(),
@@ -79,6 +69,7 @@ impl MusicApp {
                 dock: rgb(0x0d0d11).into(),
                 pill: rgb(0x1a1a22).into(),
                 hairline: rgba(0xffffff12).into(),
+                outline: rgba(0xffffff26).into(),
                 gold: rgb(0xf2c14e).into(),
                 gold_bg: rgba(0xf2c14e24).into(),
                 emerald: rgb(0x4ade80).into(),
@@ -92,6 +83,7 @@ impl MusicApp {
                 dock: rgb(0x17171c).into(),
                 pill: rgb(0x25252d).into(),
                 hairline: rgba(0xffffff10).into(),
+                outline: rgba(0xffffff1f).into(),
                 gold: rgb(0xf2c14e).into(),
                 gold_bg: rgba(0xf2c14e22).into(),
                 emerald: rgb(0x4ade80).into(),

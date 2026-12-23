@@ -22,14 +22,7 @@ impl MusicApp {
         } else {
             self.lyric_lines.len()
         };
-        self.lyrics_scroll.reset_with_uniform_height(
-            count,
-            px(if self.lyric_lines.is_empty() {
-                40.
-            } else {
-                72.
-            }),
-        );
+        self.lyrics_scroll.reset(count);
         self.lyrics_source = source;
         self.lyric_index = None;
         self.lyric_follow = true;

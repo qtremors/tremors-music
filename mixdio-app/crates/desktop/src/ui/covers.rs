@@ -56,50 +56,79 @@ impl Asset for CoverLoader {
 }
 
 struct Entry {
-    frame: u64,
+    /// Last frame each region of the window drew this cover in.
+    seen: Vec<(Region, u64)>,
+    /// When it was last drawn anywhere, to release the oldest first.
+    used: u64,
     bytes: usize,
 }
 
-/// Tracks which covers each frame used, independent of how they are decoded or drawn.
+/// A part of the window that draws on its own, identified by its view.
+type Region = u64;
+
+/// Tracks which covers each frame used, independent of how they are decoded or drawn. Regions
+/// count their own frames, because one that has not changed is still on screen without drawing.
 struct Usage<K> {
     entries: HashMap<K, Entry>,
-    frame: u64,
+    frames: HashMap<Region, u64>,
+    clock: u64,
 }
 
 impl<K> Default for Usage<K> {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            frame: 0,
+            frames: HashMap::new(),
+            clock: 0,
         }
     }
 }
 
 impl<K: Clone + Eq + std::hash::Hash> Usage<K> {
-    fn touch(&mut self, key: &K, bytes: usize) {
-        let frame = self.frame;
+    fn begin(&mut self, region: Region) {
+        self.clock += 1;
+        *self.frames.entry(region).or_default() += 1;
+    }
+
+    fn touch(&mut self, region: Region, key: &K, bytes: usize) {
+        let frame = self.frames.get(&region).copied().unwrap_or_default();
+        let used = self.clock;
         if let Some(entry) = self.entries.get_mut(key) {
-            *entry = Entry { frame, bytes };
+            entry.used = used;
+            entry.bytes = bytes;
+            match entry.seen.iter_mut().find(|(seen, _)| *seen == region) {
+                Some((_, seen)) => *seen = frame,
+                None => entry.seen.push((region, frame)),
+            }
         } else {
-            self.entries.insert(key.clone(), Entry { frame, bytes });
+            let seen = vec![(region, frame)];
+            self.entries
+                .insert(key.clone(), Entry { seen, used, bytes });
         }
     }
 
-    /// Least recently shown covers to release. Anything drawn in the last two frames may still be
-    /// on screen and is never returned, even when it alone exceeds the budget. Covers that left the
-    /// screen before they finished loading have no size yet and are always returned.
+    /// Least recently shown covers to release. Anything drawn in the last two frames of a region
+    /// may still be on screen and is never returned, even when it alone exceeds the budget. Covers
+    /// that left the screen before they finished loading have no size yet and are always returned.
     fn expired(&mut self, budget: usize) -> Vec<K> {
         let mut total: usize = self.entries.values().map(|entry| entry.bytes).sum();
         if total <= budget && self.entries.values().all(|entry| entry.bytes > 0) {
             return Vec::new();
         }
+        let frames = &self.frames;
+        let visible = |entry: &Entry| {
+            entry
+                .seen
+                .iter()
+                .any(|(region, seen)| frames.get(region).is_some_and(|now| seen + 2 > *now))
+        };
         let mut idle: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, entry)| entry.frame + 2 <= self.frame)
-            .map(|(key, entry)| (entry.frame, entry.bytes, key.clone()))
+            .filter(|(_, entry)| !visible(entry))
+            .map(|(key, entry)| (entry.used, entry.bytes, key.clone()))
             .collect();
-        idle.sort_unstable_by_key(|(frame, _, _)| *frame);
+        idle.sort_unstable_by_key(|(used, _, _)| *used);
         let mut expired = Vec::new();
         for (_, bytes, key) in idle {
             if total <= budget && bytes > 0 {
@@ -135,18 +164,27 @@ pub(super) fn cover_image(path: PathBuf, size: f32) -> Img {
             None => 0,
         };
         if let Some(cache) = cx.try_global::<CoverCache>() {
-            cache.0.borrow_mut().touch(&key, bytes);
+            let region = window.current_view().as_u64();
+            cache.0.borrow_mut().touch(region, &key, bytes);
         }
         result
     })
 }
 
-/// Mark the start of a window render so visible covers can be told apart from idle ones.
-pub(super) fn begin_frame(cx: &mut App) {
+/// Mark the start of a region's render so visible covers can be told apart from idle ones.
+pub(super) fn begin_frame(region: EntityId, cx: &mut App) {
     if !cx.has_global::<CoverCache>() {
         cx.set_global(CoverCache::default());
     }
-    cx.global::<CoverCache>().0.borrow_mut().frame += 1;
+    let cache = cx.global::<CoverCache>();
+    cache.0.borrow_mut().begin(region.as_u64());
+}
+
+/// A region left the screen, so nothing it drew is visible any more.
+pub(super) fn end_frames(region: EntityId, cx: &mut App) {
+    if let Some(cache) = cx.try_global::<CoverCache>() {
+        cache.0.borrow_mut().frames.remove(&region.as_u64());
+    }
 }
 
 /// Release idle covers beyond the memory budget. Call between frames.
@@ -176,45 +214,71 @@ mod tests {
         assert_eq!(edge_for(4000.), FULL_EDGE);
     }
 
+    const PAGE: u64 = 1;
+    const SIDE: u64 = 2;
+
     #[test]
     fn oldest_covers_expire_first_and_only_down_to_the_budget() {
         let mut usage = Usage::default();
         for id in 0..10 {
-            usage.frame += 1;
-            usage.touch(&id, 10);
+            usage.begin(PAGE);
+            usage.touch(PAGE, &id, 10);
         }
         assert!(usage.expired(100).is_empty());
         assert_eq!(usage.expired(70), vec![0, 1, 2]);
         assert_eq!(usage.entries.len(), 7);
-        usage.frame += 1;
-        usage.touch(&3, 10);
-        usage.frame += 5;
+        usage.begin(PAGE);
+        usage.touch(PAGE, &3, 10);
+        for _ in 0..5 {
+            usage.begin(PAGE);
+        }
         assert_eq!(usage.expired(60), vec![4], "3 was shown again recently");
     }
 
     #[test]
     fn unfinished_covers_are_cancelled_once_they_leave_the_screen() {
         let mut usage = Usage::default();
-        usage.touch(&1, 0);
-        usage.touch(&2, 10);
+        usage.begin(PAGE);
+        usage.touch(PAGE, &1, 0);
+        usage.touch(PAGE, &2, 10);
         assert!(usage.expired(100).is_empty());
-        usage.frame += 2;
+        usage.begin(PAGE);
+        usage.begin(PAGE);
         assert_eq!(usage.expired(100), vec![1]);
     }
 
     #[test]
     fn covers_on_screen_survive_even_over_budget() {
-        let mut usage = Usage {
-            frame: 7,
-            ..Default::default()
-        };
+        let mut usage = Usage::default();
+        usage.begin(PAGE);
         for id in 0..10 {
-            usage.touch(&id, 10);
+            usage.touch(PAGE, &id, 10);
         }
         assert!(usage.expired(0).is_empty());
-        usage.frame += 1;
+        usage.begin(PAGE);
         assert!(usage.expired(0).is_empty());
-        usage.frame += 1;
+        usage.begin(PAGE);
         assert_eq!(usage.expired(0).len(), 10);
+    }
+
+    #[test]
+    fn a_region_that_does_not_redraw_keeps_its_covers() {
+        let mut usage = Usage::default();
+        usage.begin(SIDE);
+        usage.touch(SIDE, &1, 10);
+        for _ in 0..20 {
+            usage.begin(PAGE);
+            usage.touch(PAGE, &2, 10);
+        }
+        assert!(usage.expired(0).is_empty(), "both are on screen");
+        // The side region closes. Its cover goes, unless the page shows it too.
+        usage.touch(PAGE, &1, 10);
+        usage.frames.remove(&SIDE);
+        assert!(usage.expired(0).is_empty());
+        usage.begin(PAGE);
+        usage.touch(PAGE, &2, 10);
+        usage.begin(PAGE);
+        usage.touch(PAGE, &2, 10);
+        assert_eq!(usage.expired(0), vec![1]);
     }
 }

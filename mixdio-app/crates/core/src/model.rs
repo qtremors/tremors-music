@@ -270,7 +270,40 @@ pub fn duration_label(seconds: f64) -> String {
     }
 }
 
+/// Length of a whole collection, such as `42 min`, `3 h 20 min`, or `23 days 3 h`.
+pub fn total_label(seconds: f64) -> String {
+    let minutes = (seconds.max(0.) / 60.).round() as usize;
+    let (hours, days) = (minutes / 60, minutes / 1440);
+    if minutes == 0 {
+        format!("{} s", seconds.max(0.).round())
+    } else if hours == 0 {
+        format!("{minutes} min")
+    } else if days == 0 {
+        format!("{hours} h {} min", minutes % 60)
+    } else {
+        format!("{} {} h", count_label(days, "day"), hours % 24)
+    }
+}
+
 /// Format the regular plurals used by library collection labels.
 pub fn count_label(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::total_label;
+
+    #[test]
+    fn totals_use_the_two_largest_units() {
+        for (seconds, label) in [
+            (0., "0 s"),
+            (20., "20 s"),
+            (2520., "42 min"),
+            (12_000., "3 h 20 min"),
+            (2_000_000., "23 days 3 h"),
+        ] {
+            assert_eq!(total_label(seconds), label);
+        }
+    }
 }

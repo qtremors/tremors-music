@@ -1087,23 +1087,16 @@ impl PlatformWindow for WindowsWindow {
         *self.state.a11y.borrow_mut() = Some(A11yState {
             adapter,
             activation_handler,
+            pending: None,
+            sent: None,
         });
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
-        let events = {
-            let mut a11y = self.state.a11y.borrow_mut();
-            a11y.as_mut()
-                .and_then(|a11y| a11y.adapter.update_if_active(|| tree_update))
-        };
-        // The borrow must be dropped before raising events, because
-        // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
-        // which may send a nested `WM_GETOBJECT` back into this window
-        // procedure, re-entering `handle_wm_getobject` which also borrows
-        // `self.state.a11y`.
-        if let Some(events) = events {
-            events.raise();
+        if let Some(a11y) = self.state.a11y.borrow_mut().as_mut() {
+            a11y.pending = Some(tree_update);
         }
+        self.0.flush_a11y();
     }
 
     fn a11y_update_window_bounds(&self) {
@@ -1114,6 +1107,48 @@ impl PlatformWindow for WindowsWindow {
 pub(crate) struct A11yState {
     pub(crate) adapter: accesskit_windows::Adapter,
     pub(crate) activation_handler: A11yActivationHandler,
+    /// Newest tree that was not sent yet. Every update holds the complete tree, so an older one
+    /// can be dropped.
+    pending: Option<accesskit::TreeUpdate>,
+    /// When a tree was last sent, and the node it focused.
+    sent: Option<(Instant, accesskit::NodeId)>,
+}
+
+/// Raising events waits for the programs that listen to them. Many ordinary utilities do, so
+/// sending a tree with every frame makes animation and pointer movement stutter.
+const A11Y_INTERVAL: Duration = Duration::from_millis(100);
+
+impl WindowsWindowInner {
+    /// Send the newest accessibility tree, at once if the focus moved and otherwise at a limited
+    /// rate. Runs on every vertical sync, so the last tree always arrives.
+    pub(crate) fn flush_a11y(&self) {
+        let events = {
+            let mut a11y = self.state.a11y.borrow_mut();
+            let Some(a11y) = a11y.as_mut() else {
+                return;
+            };
+            let Some(focus) = a11y.pending.as_ref().map(|update| update.focus) else {
+                return;
+            };
+            let now = Instant::now();
+            if a11y.sent.is_some_and(|(at, focused)| {
+                focused == focus && now.duration_since(at) < A11Y_INTERVAL
+            }) {
+                return;
+            }
+            a11y.sent = Some((now, focus));
+            let update = a11y.pending.take();
+            update.and_then(|update| a11y.adapter.update_if_active(|| update))
+        };
+        // The borrow must be dropped before raising events, because
+        // `events.raise()` calls `UiaRaiseAutomationPropertyChangedEvent`
+        // which may send a nested `WM_GETOBJECT` back into this window
+        // procedure, re-entering `handle_wm_getobject` which also borrows
+        // `self.state.a11y`.
+        if let Some(events) = events {
+            events.raise();
+        }
+    }
 }
 
 pub(crate) struct A11yActivationHandler {

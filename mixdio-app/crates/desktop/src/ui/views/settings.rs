@@ -192,7 +192,7 @@ impl MusicApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_8()
-                    .pb_8()
+                    .pb(px(columns::DOCK_SPACE + 16.))
                     .child(
                         div()
                             .w_full()

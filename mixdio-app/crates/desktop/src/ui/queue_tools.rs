@@ -4,7 +4,6 @@
 //! Queue actions shared by the Up Next panel and the queue page.
 
 use super::*;
-use mixdio_core::listening::time_label;
 
 impl MusicApp {
     pub(in crate::ui) fn remove_from_queue(&mut self, index: usize) {
@@ -60,7 +59,7 @@ impl MusicApp {
             left => format!(
                 "{} · {}",
                 count_label(left, "track"),
-                time_label(self.queue.remaining())
+                total_label(self.queue.remaining())
             ),
         }
     }

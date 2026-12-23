@@ -5,6 +5,25 @@
 
 use super::*;
 
+/// A list's scrollbar that stays clear of the dock floating over the end of the list. Lists inside
+/// the page margin move it out to the window's edge, away from their buttons.
+fn list_scrollbar(handle: &UniformListScrollHandle) -> Div {
+    let base = handle.0.borrow().base_handle.clone();
+    // The track is this much shorter than the view, and so is the length it stands for.
+    let length = base.max_offset().y + base.bounds().size.height - px(columns::DOCK_SPACE);
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom(px(columns::DOCK_SPACE))
+        .w(px(16.))
+        .child(
+            Scrollbar::vertical(handle)
+                .viewport_from_layout()
+                .scroll_size(size(px(16.), length)),
+        )
+}
+
 impl MusicApp {
     pub(in crate::ui) fn render_content(
         &mut self,
@@ -24,7 +43,7 @@ impl MusicApp {
             return self.render_settings(cx);
         }
         if self.page == Page::Lyrics {
-            return self.render_lyrics(cx);
+            return self.render_lyrics(window, cx);
         }
         if self.page == Page::Folders {
             return self.render_folders(cx);
@@ -67,7 +86,7 @@ impl MusicApp {
         if self.page == Page::Search && self.query.trim().is_empty() {
             return self.render_search_start(window, cx);
         }
-        if self.rows.is_empty() {
+        if self.listed().is_empty() {
             let (title, description, icon) = match self.page {
                 Page::Favorites => (
                     "A little love goes a long way",
@@ -122,144 +141,214 @@ impl MusicApp {
             };
             return self.render_empty(title, description, icon, false, cx);
         }
-        let artist_gallery = matches!(self.page, Page::Artist(_)) && self.show_artist_albums;
-        if artist_gallery
-            || matches!(
-                self.page,
-                Page::Albums | Page::Artists | Page::Genres | Page::Playlists
-            )
-        {
-            let view = cx.entity().downgrade();
-            let columns = self.gallery_columns;
-            let drawer_w = self.drawer_width();
-            let gallery = uniform_list(
-                "gallery",
-                if artist_gallery {
-                    self.artist_collections.len()
-                } else {
-                    self.rows.len()
-                }
-                .div_ceil(columns),
-                move |range, window, cx| {
-                    let width = ((f32::from(window.viewport_size().width)
-                        - columns::SIDEBAR_WIDTH
-                        - drawer_w
-                        - 64.
-                        - (columns - 1) as f32 * 12.)
-                        / columns as f32)
-                        .max(100.);
-                    view.update(cx, |this, cx| {
-                        range
-                            .map(|row| {
-                                let mut strip =
-                                    div().w_full().h(px(width + 60.)).px_6().flex().gap_3();
-                                for col in 0..columns {
-                                    let index = row * columns + col;
-                                    strip = strip.child(
-                                        if artist_gallery && index < this.artist_collections.len() {
-                                            this.render_collection_card(
-                                                this.artist_collections[index].clone(),
-                                                format!("artist-album-{index}"),
-                                                scrolling::FocusTarget::Gallery(index),
-                                                window,
-                                                cx,
-                                            )
-                                        } else if !artist_gallery && index < this.rows.len() {
-                                            this.render_card(index, window, cx)
-                                        } else {
-                                            div().flex_1().min_w_0().p_2().into_any_element()
-                                        },
-                                    );
-                                }
-                                strip.into_any_element()
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-                },
-            )
-            .track_scroll(&self.gallery_scroll)
-            .flex_1()
-            .min_h_0()
-            .w_full();
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(gallery)
-                .child(Scrollbar::vertical(&self.gallery_scroll))
-                .into_any_element()
+        if self.view().layout.is_grid() {
+            self.render_grid(window, cx)
         } else {
-            let palette = self.studio_palette();
-            let view = cx.entity().downgrade();
-            let list = uniform_list("music-list", self.rows.len(), move |range, window, cx| {
-                view.update(cx, |this, cx| {
-                    range
-                        .map(|i| this.render_row(i, window, cx))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            self.render_table(window, cx)
+        }
+    }
+
+    fn render_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let grid = self.grid(window, self.view().layout);
+        self.gallery_columns = grid.columns;
+        let count = self.listed().len();
+        let rows = count.div_ceil(grid.columns);
+        // Title, second line, and padding below the artwork.
+        let height = grid.cell + 50.;
+        let view = cx.entity().downgrade();
+        let gallery = uniform_list("gallery", rows + 1, move |range, window, cx| {
+            view.update(cx, |this, cx| {
+                this.keep_cells(range.start * grid.columns..range.end * grid.columns, cx);
+                range
+                    .map(|row| {
+                        let strip = div().w_full().h(px(height));
+                        if row == rows {
+                            return strip.child(this.render_list_end(cx)).into_any_element();
+                        }
+                        let first = row * grid.columns;
+                        strip
+                            .px_6()
+                            .flex()
+                            .gap(px(grid.gap))
+                            .children(
+                                (first..(first + grid.columns).min(count))
+                                    .map(|index| {
+                                        this.cell(index, Some(grid.cell), height, window, cx)
+                                    })
+                                    .collect::<Vec<_>>(),
+                            )
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
             })
-            .track_scroll(&self.table_scroll)
+            .unwrap_or_default()
+        })
+        .track_scroll(&self.gallery_scroll)
+        .size_full();
+        div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .w_full();
-            let mut body = div().flex_1().min_h_0().flex().flex_col().px_8().pb_4();
-            if self.selection_mode {
-                body = body.child(self.render_selection(cx));
-            }
-            if !matches!(
-                self.page,
-                Page::Search | Page::Folder(_) | Page::FolderBrowser
-            ) {
-                let table = self.table_columns(window);
-                let cell = |width: f32| div().w(px(width)).flex_shrink_0();
-                body = body.child(
-                    div()
-                        .h(px(34.))
-                        .flex_shrink_0()
-                        .px_3()
-                        .mb_1()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .border_b_1()
-                        .border_color(palette.hairline)
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(cx.theme().muted_foreground.opacity(0.8))
-                        .when(self.selection_mode, |d| {
-                            d.child(div().w(px(16.)).flex_shrink_0())
-                        })
-                        .child(cell(columns::NUMBER).text_center().child("#"))
-                        .when(self.preferences.show_artwork, |d| {
-                            d.child(cell(columns::ARTWORK))
-                        })
-                        .child(div().flex_1().min_w_0().truncate().child("TITLE"))
-                        .when_some(table.details, |d, (artist, album)| {
-                            d.child(cell(artist).child("ARTIST"))
-                                .child(cell(album).child("ALBUM"))
-                        })
-                        .when(table.format, |d| {
-                            d.child(cell(columns::FORMAT).text_right().child("FORMAT"))
-                        })
-                        .child(cell(columns::TIME).text_right().child("TIME"))
-                        .child(cell(table.actions)),
-                );
-            }
-            body.child(
+            .child(gallery)
+            .child(list_scrollbar(&self.gallery_scroll))
+            .into_any_element()
+    }
+
+    fn render_table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let height = self.row_height();
+        let count = self.listed().len();
+        // The dock covers the last rows' worth of space, so the list runs on below them.
+        let ending = (columns::DOCK_SPACE / height).ceil() as usize + 1;
+        let view = cx.entity().downgrade();
+        let list = uniform_list("music-list", count + ending, move |range, window, cx| {
+            view.update(cx, |this, cx| {
+                this.keep_cells(range.clone(), cx);
+                range
+                    .map(|index| {
+                        if index < count {
+                            this.cell(index, None, height, window, cx)
+                        } else {
+                            div()
+                                .w_full()
+                                .h(px(height))
+                                .when(index == count, |d| d.child(this.render_list_end(cx)))
+                                .into_any_element()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        })
+        .track_scroll(&self.table_scroll)
+        .size_full();
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px_8()
+            .when(self.selection_mode, |d| d.child(self.render_selection(cx)))
+            .when(self.page != Page::Search, |d| {
+                d.child(self.render_headings(window, cx))
+            })
+            .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .flex()
                     .child(list)
-                    .child(Scrollbar::vertical(&self.table_scroll)),
+                    .child(list_scrollbar(&self.table_scroll).right(rems(-2.))),
             )
             .into_any_element()
+    }
+
+    /// Closes a list with its totals, in the space kept free for the dock.
+    fn render_list_end(&self, cx: &mut Context<Self>) -> AnyElement {
+        let songs = self.row_summary.count;
+        let text = if self.showing_artist_albums() || songs == 0 {
+            let noun = match self.view_kind() {
+                Some(ViewKind::Albums | ViewKind::ArtistAlbums) => "album",
+                Some(ViewKind::Artists) => "artist",
+                Some(ViewKind::Genres) => "genre",
+                Some(ViewKind::Playlists) => "playlist",
+                _ => "item",
+            };
+            count_label(self.listed().len(), noun)
+        } else {
+            format!(
+                "{} · {}",
+                count_label(songs, "track"),
+                total_label(self.row_summary.duration)
+            )
+        };
+        div()
+            .w_full()
+            .pt_3()
+            .text_center()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground.opacity(0.7))
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_headings(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.studio_palette();
+        let collections = self
+            .view_kind()
+            .is_some_and(|kind| kind.lists_collections());
+        let mut headings = div()
+            .h(px(32.))
+            .flex_shrink_0()
+            .px_3()
+            .mb_1()
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_b_1()
+            .border_color(palette.hairline)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().muted_foreground);
+        let space = |width: f32| div().w(px(width)).flex_shrink_0();
+        let mut heading = |label, key, right, width: f32| {
+            self.column_heading(label, key, right, cx)
+                .w(px(width))
+                .flex_shrink_0()
+        };
+        if collections {
+            let table = self.collection_columns(window);
+            headings = headings.child(space(columns::ARTWORK)).child(
+                heading("Name", Some(SortKey::Title), false, 0.)
+                    .w_auto()
+                    .flex_1()
+                    .flex_shrink(1.),
+            );
+            for (label, key, right, width) in [
+                ("Artist", SortKey::Artist, false, table.artist),
+                ("Year", SortKey::Year, true, table.year),
+                ("Albums", SortKey::Albums, true, table.albums),
+                ("Tracks", SortKey::Tracks, true, table.tracks),
+                ("Time", SortKey::Duration, true, table.time),
+                ("Plays", SortKey::Plays, true, table.plays),
+            ] {
+                if width > 0. {
+                    headings = headings.child(heading(label, Some(key), right, width));
+                }
+            }
+            // Play button and arrow.
+            return headings
+                .child(space(24.))
+                .child(space(14.))
+                .into_any_element();
         }
+        let table = self.table_columns(window);
+        headings = headings
+            .when(self.selection_mode, |d| d.child(space(16.)))
+            .child(space(columns::NUMBER).text_center().child("#"))
+            .when(self.row_artwork(), |d| d.child(space(columns::ARTWORK)))
+            .child(
+                heading("Title", Some(SortKey::Title), false, 0.)
+                    .w_auto()
+                    .flex_1()
+                    .flex_shrink(1.),
+            );
+        for (column, width) in table.columns {
+            headings = headings.child(heading(
+                column.label(),
+                Some(column.sort_key()),
+                columns::aligns_right(column),
+                width,
+            ));
+        }
+        headings
+            .child(heading(
+                "Time",
+                Some(SortKey::Duration),
+                true,
+                columns::TIME,
+            ))
+            .child(space(table.actions))
+            .into_any_element()
     }
 
     pub(in crate::ui) fn render_empty(

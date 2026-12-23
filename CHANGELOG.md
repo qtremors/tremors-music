@@ -1,5 +1,22 @@
 # Mixdio Changelog
 
+## [0.2.1] - 2026-12-23
+
+- Added five layouts to every page that lists music: large covers, covers, small covers, a list, and a compact list. Each page remembers its own layout and order.
+- Added sorting to every page. Tracks can be ordered by title, artist, album artist, album, genre, composer, year, length, date added, last played, play count, favorites, sound quality, bitrate, format, file size, or location, and collections by name, artist, year, tracks, albums, length, plays, and dates. Every order can be reversed, and entries without a value come last.
+- Made list headings clickable to sort, and added a choice of columns to track lists: artist, album, genre, year, plays, last played, date added, file size, and format. Columns fold away when space runs out.
+- Made the interface respond faster to the pointer. The sidebar, dock, side panel, and every row and cover now redraw on their own instead of together.
+- Limited how often Windows is sent accessibility details, because other running programs could make movement stutter.
+- Rebuilt the dock as one solid surface floating over the page, without the shadow and strip behind it. Pages scroll underneath and end clear of it.
+- Rebuilt fullscreen as two equal halves, artwork and controls on the left and lyrics on the right, both centered. Without lyrics, the artwork takes the middle.
+- Kept the current lyric line in the middle with smooth scrolling. Other lines fade with distance, and a button returns to the current line after scrolling away.
+- Moved lyric editing and timing behind a lyric options button, so they no longer appear by default.
+- Added a play button on covers and collection rows, and right-click menus on track covers.
+- Grouped the track menu, and added removal from playlists and the queue to it. Buttons to move and remove tracks appear only while pointing at a row.
+- Replaced outlined playback, skip, and favorite icons with solid ones, and showed long totals in hours and days.
+- Moved notices from a bar that shifted the page to a small message above the dock.
+- Stopped Up Next from repeating the current track, made artists round in lists, and moved list scrollbars away from row buttons.
+
 ## [0.2.0] - 2026-12-23
 
 - Added a Listening page with listening time, plays, streaks, activity by day and hour, and top tracks, artists, and albums for the last 7 days, 30 days, 12 months, or all time.

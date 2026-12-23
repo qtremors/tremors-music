@@ -1,31 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
-//! Edge-to-edge bottom studio Now Playing dock:
-//! - Left: Cover art, title/artist, favorite, and clickable Signal Path badge
-//! - Center: Centered transport controls above a wide seek bar with tabular timestamps
-//! - Right: DSP/EQ shortcut, Lyrics, Queue, Sleep Timer, Volume, and Fullscreen
+//! Playback controls, shared by the dock that floats over the page and by fullscreen.
 
 use super::*;
+use crate::ui::assets::Solid;
+
+/// Solid and tinted for a favorite, an outline otherwise.
+pub(in crate::ui) fn favorite_icon(favorite: bool, cx: &App) -> Icon {
+    if favorite {
+        Solid::Heart.icon().text_color(cx.theme().primary)
+    } else {
+        Icon::new(IconName::Heart)
+    }
+}
 
 impl MusicApp {
-    pub(in crate::ui) fn render_player(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.studio_palette();
-        let light = self.preferences.light_theme;
-        let active_tint = self.active_artwork_tint(cx);
-        let current = self.queue.current().cloned();
-        let disabled = current.is_none() || self.metadata_busy();
-        let title = current
-            .as_ref()
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "Nothing playing".into());
-        let artist = current
-            .as_ref()
-            .map(|s| s.artist.clone())
-            .unwrap_or_else(|| "Select a track or press Space".into());
+    fn playback_disabled(&self) -> bool {
+        self.queue.current().is_none() || self.metadata_busy()
+    }
 
-        // Signal Path pill (clickable to open full Signal Path Inspector modal).
-        let signal_pill = current.as_ref().map(|song| {
+    /// Format and signal state of the playing track. Opens the signal path inspector.
+    pub(in crate::ui) fn signal_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let palette = self.studio_palette();
+        self.queue.current().map(|song| {
             let (badge_text, bit_perfect, hires) = if let Some(sp) = &self.signal_path {
                 let mut label = sp.short_badge();
                 if sp.bit_perfect {
@@ -58,6 +56,7 @@ impl MusicApp {
                 .flex()
                 .items_center()
                 .gap_1()
+                .flex_shrink_0()
                 .hover(|d| d.opacity(0.85))
                 .child(div().size(px(6.)).rounded_full().bg(dot))
                 .child(
@@ -73,122 +72,59 @@ impl MusicApp {
                     this.open_overlay(Overlay::SignalPath, window, cx);
                     cx.notify();
                 }))
-        });
+                .into_any_element()
+        })
+    }
 
-        // Left zone: elevated artwork + title/artist + heart + signal path pill.
-        let mut left = div()
-            .w(relative(0.30))
-            .min_w(px(250.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(
-                Button::new("player-artwork")
-                    .ghost()
-                    .p_0()
-                    .size(px(56.))
-                    .accessibility_label(if self.immersive {
-                        "Exit fullscreen"
-                    } else {
-                        "Open fullscreen"
-                    })
-                    .tooltip("Fullscreen · F11")
-                    .child(motion::enter(
-                        div()
-                            .rounded_xl()
-                            .overflow_hidden()
-                            .shadow(theme::StudioPalette::artwork_shadow(light))
-                            .child(cover_element(
-                                current.as_ref().and_then(|s| s.cover.clone()),
-                                56.,
-                                cx,
-                            )),
-                        SharedString::from(format!(
-                            "player-cover-{}-{}",
-                            current.as_ref().map_or(0, |s| s.id),
-                            current.as_ref().map_or(0, |s| s.details.modified_ns)
-                        )),
-                        self.preferences.reduce_motion,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| this.fullscreen(window, cx))),
-            );
+    pub(in crate::ui) fn favorite_button(
+        &self,
+        id: &'static str,
+        song: &Song,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let song_id = song.id;
+        let favorite = song.favorite;
+        let label = if favorite {
+            "Remove favorite"
+        } else {
+            "Favorite"
+        };
+        Button::new(id)
+            .ghost()
+            .small()
+            .rounded_full()
+            .icon(favorite_icon(favorite, cx).size_4())
+            .accessibility_label(label)
+            .toggled(favorite)
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.send_library(LibraryCommand::Favorite(song_id));
+                cx.notify();
+            }))
+    }
 
-        let mut meta_col = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(cx.theme().foreground)
-                            .child(title),
-                    )
-                    .children(current.as_ref().map(|song| {
-                        let song_id = song.id;
-                        let fav = song.favorite;
-                        let fav_label = if fav { "Remove favorite" } else { "Favorite" };
-                        Button::new("player-favorite")
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .icon(
-                                Icon::new(IconName::Heart)
-                                    .size_3()
-                                    .when(fav, |icon| icon.text_color(cx.theme().primary)),
-                            )
-                            .accessibility_label(fav_label)
-                            .selected(fav)
-                            .toggled(fav)
-                            .tooltip(fav_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send_library(LibraryCommand::Favorite(song_id));
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(artist),
-                    )
-                    .children(signal_pill),
-            );
-        meta_col = meta_col.overflow_hidden();
-        left = left.child(meta_col);
-
-        // Center zone: shape-morphing transport controls + wide seek bar.
+    /// Shuffle, previous, play, next, and repeat.
+    pub(in crate::ui) fn transport_controls(&self, large: bool, cx: &mut Context<Self>) -> Div {
+        let disabled = self.playback_disabled();
+        let icon = px(if large { 20. } else { 16. });
+        let size = if large {
+            gpui_kit::component::Size::Large
+        } else {
+            gpui_kit::component::Size::Small
+        };
         let play_pause_btn = Button::new("play-pause")
             .primary()
-            .size(px(40.))
+            .size(px(if large { 52. } else { 38. }))
             .p_0()
-            .when(self.is_playing, |b| b.rounded_xl())
-            .when(!self.is_playing, |b| b.rounded_full())
+            .rounded_full()
             .icon(
-                Icon::new(if self.is_playing {
-                    IconName::Pause
+                if self.is_playing {
+                    Solid::Pause
                 } else {
-                    IconName::Play
-                })
-                .size_4(),
+                    Solid::Play
+                }
+                .icon()
+                .size(px(if large { 24. } else { 18. })),
             )
             .accessibility_label(if self.is_playing { "Pause" } else { "Play" })
             .disabled(
@@ -207,19 +143,20 @@ impl MusicApp {
                 cx.notify();
             }));
 
-        let transport = div()
+        div()
             .flex()
             .items_center()
             .justify_center()
-            .gap_2()
+            .when(large, |d| d.gap_5())
+            .when(!large, |d| d.gap_2())
             .child(
                 Button::new("shuffle")
                     .ghost()
-                    .small()
+                    .with_size(size)
                     .rounded_full()
                     .icon(
                         Icon::new(IconName::Shuffle)
-                            .size_4()
+                            .size(icon)
                             .when(self.queue.shuffle, |icon| {
                                 icon.text_color(cx.theme().primary)
                             }),
@@ -242,9 +179,9 @@ impl MusicApp {
             .child(
                 Button::new("previous")
                     .ghost()
-                    .small()
+                    .with_size(size)
                     .rounded_full()
-                    .icon(Icon::new(IconName::SkipBack).size_4())
+                    .icon(Solid::Previous.icon().size(icon))
                     .accessibility_label("Previous track")
                     .disabled(disabled)
                     .tooltip("Previous / restart")
@@ -253,19 +190,13 @@ impl MusicApp {
                         cx.notify();
                     })),
             )
-            .child(
-                div()
-                    .when(self.is_playing, |d| d.rounded_xl())
-                    .when(!self.is_playing, |d| d.rounded_full())
-                    .shadow(theme::StudioPalette::glow_shadow(cx.theme().primary))
-                    .child(play_pause_btn),
-            )
+            .child(play_pause_btn)
             .child(
                 Button::new("next")
                     .ghost()
-                    .small()
+                    .with_size(size)
                     .rounded_full()
-                    .icon(Icon::new(IconName::SkipForward).size_4())
+                    .icon(Solid::Next.icon().size(icon))
                     .accessibility_label("Next track")
                     .disabled(disabled)
                     .tooltip("Next")
@@ -277,7 +208,7 @@ impl MusicApp {
             .child(
                 Button::new("repeat")
                     .ghost()
-                    .small()
+                    .with_size(size)
                     .rounded_full()
                     .icon(
                         Icon::new(if self.queue.repeat == RepeatMode::One {
@@ -285,7 +216,7 @@ impl MusicApp {
                         } else {
                             IconName::Repeat
                         })
-                        .size_4()
+                        .size(icon)
                         .when(self.queue.repeat != RepeatMode::Off, |icon| {
                             icon.text_color(cx.theme().primary)
                         }),
@@ -300,9 +231,13 @@ impl MusicApp {
                         this.persist_modes();
                         cx.notify();
                     })),
-            );
+            )
+    }
 
-        let seek_row = div()
+    /// Elapsed time, seek bar, and length. In fullscreen the times line up with the artwork's edges.
+    pub(in crate::ui) fn seek_controls(&self, large: bool, cx: &mut Context<Self>) -> Div {
+        let disabled = self.playback_disabled();
+        div()
             .w_full()
             .flex()
             .items_center()
@@ -310,7 +245,7 @@ impl MusicApp {
             .child(
                 div()
                     .w(px(40.))
-                    .text_right()
+                    .when(!large, |d| d.text_right())
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -326,61 +261,183 @@ impl MusicApp {
             .child(
                 div()
                     .w(px(40.))
+                    .when(large, |d| d.text_right())
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(duration_label(self.duration)),
+            )
+    }
+
+    pub(in crate::ui) fn volume_controls(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("mute")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .icon(
+                        Icon::new(if self.muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        })
+                        .size_4(),
+                    )
+                    .accessibility_label(if self.muted { "Unmute" } else { "Mute" })
+                    .tooltip("Mute · Ctrl+M")
+                    .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
+            )
+            .child(
+                div()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .child(Slider::new(&self.volume).horizontal()),
+            )
+    }
+
+    pub(in crate::ui) fn render_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.studio_palette();
+        let light = self.preferences.light_theme;
+        let active_tint = self.active_artwork_tint(cx);
+        let current = self.queue.current().cloned();
+        let (_, width) = self.dock_frame(window);
+        // A narrow window keeps the controls people reach for and drops what has a home elsewhere.
+        let narrow = width < 820.;
+        let title = current
+            .as_ref()
+            .map_or_else(|| "Nothing playing".into(), |song| song.title.clone());
+        let artist = current.as_ref().map_or_else(
+            || "Select a track or press Space".into(),
+            |song| song.artist.clone(),
+        );
+        let signal_pill = (width >= 900.).then(|| self.signal_pill(cx)).flatten();
+        let favorite = current
+            .as_ref()
+            .map(|song| self.favorite_button("player-favorite", song, cx));
+
+        let left = div()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                Button::new("player-artwork")
+                    .ghost()
+                    .p_0()
+                    .size(px(52.))
+                    .flex_shrink_0()
+                    .accessibility_label("Open fullscreen")
+                    .tooltip("Fullscreen · F11")
+                    .child(motion::enter(
+                        div().child(cover_element(
+                            current.as_ref().and_then(|s| s.cover.clone()),
+                            52.,
+                            cx,
+                        )),
+                        SharedString::from(format!(
+                            "player-cover-{}-{}",
+                            current.as_ref().map_or(0, |s| s.id),
+                            current.as_ref().map_or(0, |s| s.details.modified_ns)
+                        )),
+                        self.preferences.reduce_motion,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| this.fullscreen(window, cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(title),
+                            )
+                            .children(favorite.map(|button| button.flex_shrink_0())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(artist),
+                            )
+                            .children(signal_pill),
+                    ),
             );
 
         let center = div()
-            .flex_1()
-            .min_w(px(280.))
+            .w(relative(if narrow { 0.38 } else { 0.42 }))
             .max_w(px(560.))
-            .mx_auto()
+            .flex_shrink_0()
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
-            .child(transport)
-            .child(seek_row);
+            .gap(px(2.))
+            .child(self.transport_controls(false, cx))
+            .child(self.seek_controls(false, cx));
 
-        // Right zone: DSP shortcut, Lyrics drawer, Queue drawer, Sleep timer, Volume, Fullscreen.
         let dsp_active = !self.preferences.audio_effects.is_bit_perfect_bypass();
         let lyrics_active =
             self.right_drawer == Some(RightDrawer::Lyrics) || self.page == Page::Lyrics;
         let queue_active =
             self.right_drawer == Some(RightDrawer::Queue) || self.page == Page::Queue;
+        let effects = (!narrow).then(|| {
+            Button::new("dock-dsp")
+                .ghost()
+                .small()
+                .rounded_full()
+                .icon(
+                    Icon::new(IconName::AudioWaveform)
+                        .size_4()
+                        .when(dsp_active, |icon| icon.text_color(cx.theme().primary)),
+                )
+                .accessibility_label("DSP and Equalizer")
+                .selected(self.page == Page::Settings && self.settings_tab == SettingsTab::DspEq)
+                .tooltip("DSP & Equalizer")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.settings_tab = SettingsTab::DspEq;
+                    this.navigate(Page::Settings, window, cx);
+                }))
+        });
         let right = div()
-            .w(relative(0.30))
-            .min_w(px(250.))
-            .flex_shrink_0()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
             .flex()
             .items_center()
             .justify_end()
             .gap_1()
-            .child(
-                Button::new("dock-dsp")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .icon(
-                        Icon::new(IconName::AudioWaveform)
-                            .size_4()
-                            .when(dsp_active, |icon| icon.text_color(cx.theme().primary)),
-                    )
-                    .accessibility_label("DSP and Equalizer")
-                    .selected(
-                        self.page == Page::Settings && self.settings_tab == SettingsTab::DspEq,
-                    )
-                    .tooltip("DSP & Equalizer")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.immersive {
-                            this.fullscreen(window, cx);
-                        }
-                        this.settings_tab = SettingsTab::DspEq;
-                        this.navigate(Page::Settings, window, cx);
-                    })),
-            )
+            .children(effects)
             .child(
                 Button::new("show-lyrics")
                     .ghost()
@@ -394,11 +451,8 @@ impl MusicApp {
                     .accessibility_label("Lyrics panel")
                     .selected(lyrics_active)
                     .tooltip("Lyrics · Ctrl+L")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.immersive {
-                            this.fullscreen(window, cx);
-                            this.right_drawer = Some(RightDrawer::Lyrics);
-                        } else if this.right_drawer == Some(RightDrawer::Lyrics) {
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.right_drawer == Some(RightDrawer::Lyrics) {
                             this.right_drawer = None;
                         } else {
                             this.right_drawer = Some(RightDrawer::Lyrics);
@@ -419,11 +473,8 @@ impl MusicApp {
                     .accessibility_label("Up next queue panel")
                     .selected(queue_active)
                     .tooltip("Up next · Ctrl+Q")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.immersive {
-                            this.fullscreen(window, cx);
-                            this.right_drawer = Some(RightDrawer::Queue);
-                        } else if this.right_drawer == Some(RightDrawer::Queue) {
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.right_drawer == Some(RightDrawer::Queue) {
                             this.right_drawer = None;
                         } else {
                             this.right_drawer = Some(RightDrawer::Queue);
@@ -460,77 +511,50 @@ impl MusicApp {
                     })),
             )
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.hairline))
-            .child(
-                Button::new("mute")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .icon(
-                        Icon::new(if self.muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        })
-                        .size_4(),
-                    )
-                    .accessibility_label(if self.muted { "Unmute" } else { "Mute" })
-                    .tooltip("Mute · Ctrl+M")
-                    .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
-            )
-            .child(
-                div()
-                    .w(px(90.))
-                    .flex_shrink_0()
-                    .child(Slider::new(&self.volume).horizontal()),
-            )
+            .child(self.volume_controls(if narrow { 60. } else { 84. }, cx))
             .child(
                 Button::new("fullscreen-player")
                     .ghost()
                     .small()
                     .rounded_full()
                     .icon(Icon::new(IconName::Maximize).size_4())
-                    .accessibility_label(if self.immersive {
-                        "Exit fullscreen"
-                    } else {
-                        "Fullscreen"
-                    })
+                    .accessibility_label("Fullscreen")
                     .tooltip("Fullscreen · F11")
                     .on_click(cx.listener(|this, _, window, cx| this.fullscreen(window, cx))),
             );
 
-        let mut dock = div()
-            .h(px(84.))
-            .w_full()
-            .px_5()
-            .rounded_2xl()
-            .border_1()
-            .border_color(palette.hairline)
-            .shadow(theme::StudioPalette::dock_shadow(light))
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(left)
-            .child(center)
-            .child(right);
-
-        if let Some(tint) = active_tint {
-            let wash_alpha = if light { 0.14 } else { 0.22 };
-            dock = dock.bg(linear_gradient(
-                90.,
-                linear_color_stop(tint.opacity(wash_alpha), 0.0),
-                linear_color_stop(palette.dock, 0.55),
-            ));
-        } else {
-            dock = dock.bg(palette.dock);
-        }
-
+        // Opaque, so the page never shows through where the artwork colours the dock.
+        let surface = active_tint.map_or(palette.dock, |tint| {
+            palette
+                .dock
+                .blend(tint.opacity(if light { 0.14 } else { 0.22 }))
+        });
         div()
-            .w_full()
-            .flex_shrink_0()
+            .size_full()
             .px_4()
-            .pb_3()
-            .pt_1()
-            .child(dock)
+            .pt(px(columns::DOCK_GAP))
+            .pb(px(columns::DOCK_MARGIN))
+            .child(
+                div()
+                    .size_full()
+                    // Rows underneath must not react to the pointer.
+                    .occlude()
+                    .px_4()
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(palette.outline)
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(surface, 0.0),
+                        linear_color_stop(palette.dock, 0.55),
+                    ))
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(left)
+                    .child(center)
+                    .child(right),
+            )
             .into_any_element()
     }
 }

@@ -6,6 +6,7 @@ use mixdio_core::{
     model::{Playlist, PlaylistEntry, Snapshot, Song},
     queue::Queue,
     settings::Preferences,
+    views::{PageView, SortKey, ViewKind},
 };
 
 fn song(id: i64, title: &str, artist: &str) -> Song {
@@ -267,7 +268,8 @@ fn artist_album_navigation_includes_compilations_and_excludes_other_performers()
         ]),
         ..Default::default()
     };
-    let albums = artist_albums(&snapshot, "Guest");
+    let view = ViewKind::ArtistAlbums.default_view();
+    let albums = artist_albums(&snapshot, "Guest", view);
     assert_eq!(albums.len(), 2);
     for album in albums {
         let BrowseRow::Group { page, subtitle, .. } = album else {
@@ -279,7 +281,7 @@ fn artist_album_navigation_includes_compilations_and_excludes_other_performers()
         let tracks = visible_songs(&rows(&snapshot, &page, "", &Queue::default()));
         assert!(tracks.iter().any(|s| s.artist == "Guest"));
     }
-    assert!(artist_albums(&snapshot, "Missing").is_empty());
+    assert!(artist_albums(&snapshot, "Missing", view).is_empty());
 }
 
 fn group_titles(rows: &[BrowseRow]) -> Vec<String> {
@@ -323,7 +325,6 @@ fn collections_ignore_case_and_order_numbers_by_value() {
 
 #[test]
 fn albums_sort_by_year_artist_and_date_added() {
-    use mixdio_core::settings::AlbumSort;
     let album = |id: i64, title: &str, artist: &str, year: u32, added_at: i64| Song {
         album: title.into(),
         year: Some(year),
@@ -338,21 +339,165 @@ fn albums_sort_by_year_artist_and_date_added() {
         ]),
         ..Default::default()
     };
-    let titles = |album_sort, albums_descending| {
-        group_titles(&build_rows(
+    let titles = |sort, descending| {
+        group_titles(&rows_sorted(
             &snapshot,
             &BrowsePage::Albums,
-            "",
-            &Queue::default(),
-            &Preferences {
-                album_sort,
-                albums_descending,
-                ..Default::default()
-            },
+            sort,
+            descending,
         ))
     };
-    assert_eq!(titles(AlbumSort::Title, true), ["C", "B", "A"]);
-    assert_eq!(titles(AlbumSort::Year, false), ["C", "B", "A"]);
-    assert_eq!(titles(AlbumSort::Artist, false), ["C", "B", "A"]);
-    assert_eq!(titles(AlbumSort::Added, true), ["B", "A", "C"]);
+    assert_eq!(titles(SortKey::Title, true), ["C", "B", "A"]);
+    assert_eq!(titles(SortKey::Year, false), ["C", "B", "A"]);
+    assert_eq!(titles(SortKey::Artist, false), ["C", "B", "A"]);
+    assert_eq!(titles(SortKey::Added, true), ["B", "A", "C"]);
+}
+
+fn rows_sorted(
+    snapshot: &Snapshot,
+    page: &BrowsePage,
+    sort: SortKey,
+    descending: bool,
+) -> Vec<BrowseRow> {
+    let kind = ViewKind::of(page).unwrap();
+    let mut preferences = Preferences::default();
+    let view = PageView {
+        sort,
+        descending,
+        ..kind.default_view()
+    };
+    preferences.views.set(kind, view);
+    assert_eq!(preferences.view(kind), view, "{kind:?} offers {sort:?}");
+    build_rows(snapshot, page, "", &Queue::default(), &preferences)
+}
+
+#[test]
+fn every_page_keeps_all_of_its_entries_in_every_order() {
+    use mixdio_core::model::{Playlist, PlaylistEntry};
+    let mut songs = Vec::new();
+    for id in 1..=12 {
+        let mut entry = song(id, &format!("Track {id}"), &format!("Artist {}", id % 3));
+        entry.album = format!("Album {}", id % 4);
+        entry.genre = format!("Genre {}", id % 2);
+        entry.path = format!("/music/{}/{id}.flac", id % 5).into();
+        entry.play_count = id as u32 % 3 + 1;
+        entry.last_played = Some(id * 10);
+        entry.favorite = true;
+        songs.push(entry);
+    }
+    let snapshot = Snapshot {
+        roots: vec!["/music".into()],
+        playlists: vec![Playlist {
+            id: 1,
+            name: "Mix".into(),
+            // The same track twice.
+            entries: [3, 1, 3, 2]
+                .into_iter()
+                .enumerate()
+                .map(|(index, song_id)| PlaylistEntry {
+                    id: index as i64 + 1,
+                    song_id,
+                })
+                .collect(),
+        }],
+        songs: shared(songs),
+        ..Default::default()
+    };
+    let pages = [
+        (BrowsePage::Library, 12),
+        (BrowsePage::Favorites, 12),
+        (BrowsePage::Recent, 12),
+        (BrowsePage::MostPlayed, 12),
+        (BrowsePage::RecentlyPlayed, 12),
+        (BrowsePage::Albums, 12),
+        (BrowsePage::Artists, 3),
+        (BrowsePage::Artist("Artist 1".into()), 4),
+        (BrowsePage::Genres, 2),
+        (BrowsePage::Genre("Genre 1".into()), 6),
+        (BrowsePage::Playlists, 1),
+        (BrowsePage::Playlist(1), 4),
+        (BrowsePage::SmartPlaylist("builtin:hires".into()), 0),
+        (BrowsePage::FolderBrowser, 1),
+        (BrowsePage::Folder("/music".into()), 5),
+        (BrowsePage::Folder("/music/2".into()), 3),
+    ];
+    for (page, count) in pages {
+        for sort in ViewKind::of(&page).unwrap().sorts() {
+            for descending in [false, true] {
+                let rows = rows_sorted(&snapshot, &page, *sort, descending);
+                assert_eq!(rows.len(), count, "{page:?} by {sort:?}");
+            }
+        }
+    }
+    let entries = |sort, descending| -> Vec<i64> {
+        rows_sorted(&snapshot, &BrowsePage::Playlist(1), sort, descending)
+            .iter()
+            .filter_map(|row| match row {
+                BrowseRow::Song { entry, .. } => *entry,
+                BrowseRow::Group { .. } => None,
+            })
+            .collect()
+    };
+    assert_eq!(entries(SortKey::Default, false), [1, 2, 3, 4]);
+    assert_eq!(entries(SortKey::Default, true), [4, 3, 2, 1]);
+    assert_eq!(entries(SortKey::Title, false), [2, 4, 1, 3]);
+}
+
+#[test]
+fn collections_sort_by_their_totals() {
+    let track = |id: i64, artist: &str, album: &str, plays, last_played| Song {
+        album: album.into(),
+        play_count: plays,
+        last_played,
+        duration: 100.,
+        ..song(id, &format!("Track {id}"), artist)
+    };
+    let snapshot = Snapshot {
+        songs: shared([
+            track(1, "Amy", "One", 1, Some(5)),
+            track(2, "Amy", "Two", 1, None),
+            track(3, "Bob", "Three", 9, Some(3)),
+            track(4, "Cat", "Four", 0, None),
+            track(5, "Cat", "Four", 0, None),
+            track(6, "Cat", "Four", 0, None),
+        ]),
+        ..Default::default()
+    };
+    let artists = |sort, descending| {
+        group_titles(&rows_sorted(
+            &snapshot,
+            &BrowsePage::Artists,
+            sort,
+            descending,
+        ))
+    };
+    assert_eq!(artists(SortKey::Albums, true), ["Amy", "Bob", "Cat"]);
+    assert_eq!(artists(SortKey::Tracks, true), ["Cat", "Amy", "Bob"]);
+    assert_eq!(artists(SortKey::Duration, false), ["Bob", "Amy", "Cat"]);
+    assert_eq!(artists(SortKey::Plays, true), ["Bob", "Amy", "Cat"]);
+    // Artists never played stay at the end.
+    assert_eq!(artists(SortKey::LastPlayed, true), ["Amy", "Bob", "Cat"]);
+    assert_eq!(artists(SortKey::LastPlayed, false), ["Bob", "Amy", "Cat"]);
+}
+
+#[test]
+fn orders_saved_by_older_versions_carry_over() {
+    let old = r#"{"volume":0.4,"sort":"Artist","descending":true,
+        "album_sort":"Year","albums_descending":true}"#;
+    let preferences = serde_json::from_str::<Preferences>(old)
+        .unwrap()
+        .sanitized();
+    assert_eq!(preferences.volume, 0.4);
+    let songs = preferences.view(ViewKind::Songs);
+    assert!(songs.sort == SortKey::Artist && songs.descending);
+    let albums = preferences.view(ViewKind::Albums);
+    assert!(albums.sort == SortKey::Year && albums.descending);
+    assert_eq!(
+        preferences.view(ViewKind::Playlist).sort,
+        SortKey::Default,
+        "playlists keep their own order"
+    );
+    // Once saved in the new form, the old values no longer apply.
+    let saved = serde_json::to_string(&preferences).unwrap();
+    assert!(!saved.contains("album_sort"));
 }

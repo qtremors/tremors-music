@@ -59,7 +59,9 @@ pub(super) fn execute(
         Command::RestoreBackup(restore) => Ok(Outcome {
             event: Event::BackupRestored {
                 warnings: crate::backup::restore(library, paths, restore)?,
-                preferences: restore.preferences.then(|| restore.restored_preferences()),
+                preferences: restore
+                    .preferences
+                    .then(|| Box::new(restore.restored_preferences())),
             },
             mutates_library: true,
             modified_music_files: false,

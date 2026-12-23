@@ -487,6 +487,24 @@ impl Unit {
     }
 }
 
+/// A short age for a column, such as `5 h ago` or, further back, `Mar 2024`.
+pub fn age_label(time: i64, now: i64) -> String {
+    let seconds = (now - time).max(0);
+    let days = seconds / 86_400;
+    if seconds < 3600 {
+        "Just now".into()
+    } else if days == 0 {
+        format!("{} h ago", seconds / 3600)
+    } else if days < 14 {
+        format!("{} ago", crate::model::count_label(days as usize, "day"))
+    } else if days < 70 {
+        format!("{} weeks ago", days / 7)
+    } else {
+        let (year, month, _) = civil_from_days(time.div_euclid(86_400));
+        format!("{} {year}", month_name(month))
+    }
+}
+
 fn month_name(month: i64) -> &'static str {
     const NAMES: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -554,6 +572,23 @@ mod tests {
             counted = counted.or(tracker.advance(position));
         }
         counted
+    }
+
+    #[test]
+    fn ages_stay_short_and_fall_back_to_the_month() {
+        const DAY: i64 = 86_400;
+        let now = 1_766_448_000; // 23 December 2025
+        for (age, label) in [
+            (-5, "Just now"),
+            (30, "Just now"),
+            (5 * 3600, "5 h ago"),
+            (DAY, "1 day ago"),
+            (13 * DAY, "13 days ago"),
+            (15 * DAY, "2 weeks ago"),
+            (100 * DAY, "Sep 2025"),
+        ] {
+            assert_eq!(super::age_label(now - age, now), label);
+        }
     }
 
     #[test]

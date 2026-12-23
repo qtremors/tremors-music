@@ -139,20 +139,16 @@ impl MusicApp {
                 self.lyrics_scroll.scroll_by(px(direction * 320.));
             }
         } else {
-            let gallery = matches!(
-                self.page,
-                Page::Albums | Page::Artists | Page::Genres | Page::Playlists
-            ) || (matches!(self.page, Page::Artist(_)) && self.show_artist_albums);
-            if edge && (gallery || !self.rows.is_empty()) {
+            let lists = self.view_kind().is_some() && !self.listed().is_empty();
+            let gallery = lists && self.view().layout.is_grid();
+            if edge && lists {
                 let (list, count) = if gallery {
-                    let count = if matches!(self.page, Page::Artist(_)) && self.show_artist_albums {
-                        self.artist_collections.len()
-                    } else {
-                        self.rows.len()
-                    };
-                    (&self.gallery_scroll, count.div_ceil(self.gallery_columns))
+                    let rows = self.listed().len().div_ceil(self.gallery_columns);
+                    // Each list ends with a row of totals and room for the dock.
+                    (&self.gallery_scroll, rows + 1)
                 } else {
-                    (&self.table_scroll, self.rows.len())
+                    let ending = (columns::DOCK_SPACE / self.row_height()).ceil() as usize + 1;
+                    (&self.table_scroll, self.listed().len() + ending)
                 };
                 if count > 0 {
                     list.scroll_to_item_strict(
@@ -169,7 +165,7 @@ impl MusicApp {
             }
             let handle = if gallery {
                 self.gallery_scroll.0.borrow().base_handle.clone()
-            } else if !self.rows.is_empty() {
+            } else if lists {
                 self.table_scroll.0.borrow().base_handle.clone()
             } else {
                 self.page_scroll.clone()

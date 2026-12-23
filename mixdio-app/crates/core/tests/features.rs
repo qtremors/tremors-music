@@ -2,14 +2,15 @@
 // Copyright (C) 2025-2026 Tremors and contributors
 
 use mixdio_core::{
-    browsing::{search_rank, sort_songs},
+    browsing::search_rank,
     library::Library,
     lyrics::{active_line, parse_lrc},
     model::{Song, TrackDetails},
     playback::track_gain,
     queue::{Queue, QueueState},
     scanner,
-    settings::{Preferences, SongSort},
+    settings::Preferences,
+    views::{SortKey, ViewKind, sort_songs},
 };
 use std::{collections::HashSet, path::Path, sync::atomic::AtomicBool, time::Duration};
 
@@ -143,20 +144,22 @@ fn database_persists_session_metadata_and_new_preferences() {
         position: 12.,
     };
     lib.save_session(&session).unwrap();
-    lib.save_preferences(&Preferences {
+    let mut preferences = Preferences {
         light_theme: true,
         accent: "Teal".into(),
-        sort: SongSort::Year,
-        descending: true,
         ..Default::default()
-    })
-    .unwrap();
+    };
+    let mut view = preferences.view(ViewKind::Songs);
+    view.sort_by(SortKey::Year);
+    preferences.views.set(ViewKind::Songs, view);
+    lib.save_preferences(&preferences).unwrap();
     drop(lib);
     let mut lib = Library::open(&path).unwrap();
     let snap = lib.snapshot().unwrap();
     assert_eq!(snap.songs[0].details.lyrics, "[00:01]Saved");
     assert_eq!(snap.session.song_ids, vec![id, id]);
     assert!(snap.preferences.light_theme);
+    assert_eq!(snap.preferences.view(ViewKind::Songs), view);
     lib.reset(false).unwrap();
     let snap = lib.snapshot().unwrap();
     assert!(snap.songs.is_empty());
@@ -204,7 +207,7 @@ fn sort_and_search_prioritize_exact_titles_and_support_numeric_fields() {
     b.year = Some(2024);
     assert!(search_rank(&a, "Blue") < search_rank(&b, "Blue"));
     let mut songs = shared([a, b]);
-    sort_songs(&mut songs, SongSort::Year, true);
+    sort_songs(&mut songs, SortKey::Year, true);
     assert_eq!(songs[0].id, 2);
 }
 

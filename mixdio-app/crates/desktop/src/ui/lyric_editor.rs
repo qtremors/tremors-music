@@ -100,8 +100,6 @@ impl MusicApp {
         let song_id = self.queue.current().map(|s| s.id);
         div()
             .flex_shrink_0()
-            .px_8()
-            .pb_3()
             .flex()
             .flex_wrap()
             .items_center()
@@ -173,28 +171,6 @@ impl MusicApp {
                                 .tooltip("Show lyrics 100 ms later")
                                 .on_click(cx.listener(|this, _, _, cx| this.shift_lyrics(100, cx))),
                         ),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("follow-lyrics")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .label(if self.lyric_follow {
-                            "Following lyrics"
-                        } else {
-                            "Resume following"
-                        })
-                        .selected(self.lyric_follow)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.lyric_follow = !this.lyric_follow;
-                            if this.lyric_follow
-                                && let Some(index) = this.lyric_index
-                            {
-                                this.lyrics_scroll.scroll_to_reveal_item(index);
-                            }
-                            cx.notify();
-                        })),
                 )
             })
             .into_any_element()
@@ -324,7 +300,7 @@ impl MusicApp {
             .flex_1()
             .min_h_0()
             .px_8()
-            .pb_8()
+            .pb(px(columns::DOCK_SPACE + 16.))
             .overflow_y_scroll()
             .child(
                 div()

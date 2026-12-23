@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
+use crate::views::{Column, PageView, SortKey, ViewKind, Views};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -53,66 +54,25 @@ pub struct Preferences {
     pub resampler_quality: crate::playback::resampler::ResamplerQuality,
     pub smart_playlists: Vec<crate::smart::SmartPlaylist>,
     pub lyric_offsets: std::collections::BTreeMap<PathBuf, i32>,
-    pub sort: SongSort,
-    pub descending: bool,
-    pub album_sort: AlbumSort,
-    pub albums_descending: bool,
+    /// Layout and order of each kind of page.
+    pub views: Views,
+    /// Optional columns shown in track lists.
+    #[serde(deserialize_with = "crate::views::lenient_columns")]
+    pub columns: Vec<Column>,
+    /// Orders saved by versions that kept one for all songs and one for albums.
+    #[doc(hidden)]
+    #[serde(flatten, skip_serializing)]
+    pub older: OlderSorts,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AlbumSort {
-    #[default]
-    Title,
-    Artist,
-    Year,
-    Added,
-}
-
-impl AlbumSort {
-    pub const ALL: [Self; 4] = [Self::Title, Self::Artist, Self::Year, Self::Added];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Title => "Title",
-            Self::Artist => "Artist",
-            Self::Year => "Year",
-            Self::Added => "Date added",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SongSort {
-    #[default]
-    Title,
-    Artist,
-    Album,
-    Duration,
-    Year,
-    Added,
-    Size,
-}
-
-impl SongSort {
-    pub const ALL: [Self; 7] = [
-        Self::Title,
-        Self::Artist,
-        Self::Album,
-        Self::Duration,
-        Self::Year,
-        Self::Added,
-        Self::Size,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Title => "Title",
-            Self::Artist => "Artist",
-            Self::Album => "Album",
-            Self::Duration => "Duration",
-            Self::Year => "Year",
-            Self::Added => "Date added",
-            Self::Size => "File size",
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+#[doc(hidden)]
+pub struct OlderSorts {
+    sort: Option<SortKey>,
+    descending: bool,
+    album_sort: Option<SortKey>,
+    albums_descending: bool,
 }
 
 impl Default for Preferences {
@@ -142,10 +102,9 @@ impl Default for Preferences {
             resampler_quality: crate::playback::resampler::ResamplerQuality::High,
             smart_playlists: Vec::new(),
             lyric_offsets: Default::default(),
-            sort: SongSort::Title,
-            descending: false,
-            album_sort: AlbumSort::Title,
-            albums_descending: false,
+            views: Views::default(),
+            columns: Column::DEFAULT.to_vec(),
+            older: OlderSorts::default(),
         }
     }
 }
@@ -173,7 +132,51 @@ impl Preferences {
         for offset in self.lyric_offsets.values_mut() {
             *offset = (*offset).clamp(-10_000, 10_000);
         }
+        self.adopt_older_sorts();
         self
+    }
+
+    pub fn view(&self, kind: ViewKind) -> PageView {
+        self.views.get(kind)
+    }
+
+    /// Carry over the orders chosen before each page had its own.
+    pub(crate) fn adopt_older_sorts(&mut self) {
+        let older = std::mem::take(&mut self.older);
+        if !self.views.is_empty() {
+            return;
+        }
+        let mut adopt = |kinds: &[ViewKind], sort: Option<SortKey>, descending| {
+            for kind in kinds {
+                if let Some(sort) = sort {
+                    let layout = kind.default_view().layout;
+                    self.views.set(
+                        *kind,
+                        PageView {
+                            layout,
+                            sort,
+                            descending,
+                        },
+                    );
+                }
+            }
+        };
+        adopt(
+            &[
+                ViewKind::Songs,
+                ViewKind::Favorites,
+                ViewKind::ArtistSongs,
+                ViewKind::Genre,
+                ViewKind::Folder,
+            ],
+            older.sort,
+            older.descending,
+        );
+        adopt(
+            &[ViewKind::Albums],
+            older.album_sort,
+            older.albums_descending,
+        );
     }
 
     pub fn is_path_excluded(&self, path: &std::path::Path) -> bool {

@@ -6,6 +6,35 @@
 use super::*;
 use mixdio_core::checkup::Issue;
 
+#[derive(Clone, Copy)]
+enum TrackAction {
+    PlayNext,
+    Enqueue,
+    Radio,
+    Favorite,
+    AddToPlaylist,
+    Move(isize),
+    Remove,
+    Album,
+    Artist,
+    Reveal,
+    Edit,
+    ReplayGain,
+    Details,
+}
+
+/// Small artwork at the start of a row, round for artists.
+fn row_artwork(cover: Option<PathBuf>, size: f32, round: bool, cx: &App) -> AnyElement {
+    match cover {
+        Some(path) if round => covers::cover_image(path, size)
+            .size(px(size))
+            .rounded_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        cover => cover_element(cover, size, cx),
+    }
+}
+
 impl MusicApp {
     fn play_row(
         &mut self,
@@ -18,7 +47,7 @@ impl MusicApp {
         if let Some(qindex) = queue_index {
             self.queue.select(qindex);
         } else {
-            let Some(selected) = song_index(&self.rows, index) else {
+            let Some(selected) = song_index(self.listed(), index) else {
                 return;
             };
             self.queue.replace(self.visible_songs(), selected);
@@ -28,78 +57,317 @@ impl MusicApp {
         cx.notify();
     }
 
+    /// Actions for one track, for its menu button and for right-clicking.
+    fn track_menu(
+        song: Arc<Song>,
+        queue_index: Option<usize>,
+        playlist: Option<(i64, i64)>,
+        movable: bool,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static + use<>
+    {
+        let view = cx.entity().downgrade();
+        move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let mut groups = vec![
+                vec![
+                    ("Play next", TrackAction::PlayNext),
+                    ("Add to queue", TrackAction::Enqueue),
+                    ("Start radio", TrackAction::Radio),
+                ],
+                vec![
+                    (
+                        if song.favorite {
+                            "Remove favorite"
+                        } else {
+                            "Favorite"
+                        },
+                        TrackAction::Favorite,
+                    ),
+                    ("Add to playlist…", TrackAction::AddToPlaylist),
+                ],
+                vec![
+                    ("Go to album", TrackAction::Album),
+                    ("Go to artist", TrackAction::Artist),
+                    ("Show in folder", TrackAction::Reveal),
+                ],
+                vec![
+                    ("Edit metadata", TrackAction::Edit),
+                    ("Scan ReplayGain", TrackAction::ReplayGain),
+                    ("Track details", TrackAction::Details),
+                ],
+            ];
+            let mut place = Vec::new();
+            if movable && (queue_index.is_some() || playlist.is_some()) {
+                place.push(("Move up", TrackAction::Move(-1)));
+                place.push(("Move down", TrackAction::Move(1)));
+            }
+            if playlist.is_some() {
+                place.push(("Remove from playlist", TrackAction::Remove));
+            } else if queue_index.is_some() {
+                place.push(("Remove from queue", TrackAction::Remove));
+            }
+            if !place.is_empty() {
+                groups.insert(2, place);
+            }
+            let mut menu = menu.scrollable(true).max_h(px(480.));
+            for (index, group) in groups.into_iter().enumerate() {
+                if index > 0 {
+                    menu = menu.separator();
+                }
+                for (label, action) in group {
+                    let view = view.clone();
+                    let song = Arc::clone(&song);
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.track_action(action, &song, queue_index, playlist, window, cx);
+                        });
+                    }));
+                }
+            }
+            menu
+        }
+    }
+
+    fn track_action(
+        &mut self,
+        action: TrackAction,
+        song: &Arc<Song>,
+        queue_index: Option<usize>,
+        playlist: Option<(i64, i64)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            TrackAction::PlayNext => {
+                self.queue.play_next(Arc::clone(song));
+                self.persist_queue();
+                self.status = "Added to play next.".into();
+                self.queue_changed();
+            }
+            TrackAction::Enqueue => {
+                self.queue.append(Arc::clone(song));
+                self.persist_queue();
+                self.status = "Added to the queue.".into();
+                self.queue_changed();
+            }
+            TrackAction::Radio => self.start_radio(Arc::clone(song)),
+            TrackAction::Favorite => self.send_library(LibraryCommand::Favorite(song.id)),
+            TrackAction::AddToPlaylist => {
+                self.open_overlay(Overlay::AddToPlaylist(song.id), window, cx)
+            }
+            TrackAction::Move(by) => self.move_row(queue_index, playlist, by, cx),
+            TrackAction::Remove => {
+                if let Some((playlist, entry)) = playlist {
+                    self.remove_playlist_entry(playlist, entry);
+                } else if let Some(position) = queue_index {
+                    self.remove_from_queue(position);
+                }
+            }
+            TrackAction::Album => self.navigate(
+                Page::Album(song.album.clone(), song.album_artist.clone()),
+                window,
+                cx,
+            ),
+            TrackAction::Artist => self.navigate(Page::Artist(song.artist.clone()), window, cx),
+            TrackAction::Reveal => cx.reveal_path(song.audio_path()),
+            TrackAction::Edit if song.is_cue_track() => {
+                self.status =
+                    "CUE tracks are defined by their .cue sheet and cannot be edited individually."
+                        .into();
+            }
+            TrackAction::Edit => self.open_metadata(song.id, window, cx),
+            TrackAction::ReplayGain => {
+                self.library.cancel.store(false, Ordering::Relaxed);
+                self.status = format!("Scanning ReplayGain for {}…", song.title);
+                self.send_library(LibraryCommand::ScanReplayGain {
+                    song_ids: vec![song.id],
+                    album_mode: false,
+                });
+            }
+            TrackAction::Details => {
+                self.open_overlay(Overlay::Details(Box::new((**song).clone())), window, cx)
+            }
+        }
+        cx.notify();
+    }
+
+    /// A collection in a list: with columns on pages of collections, plain among tracks.
+    fn render_group_row(
+        &mut self,
+        row: Row,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Row::Group {
+            title,
+            subtitle,
+            cover,
+            page,
+            stats,
+        } = row
+        else {
+            return div().into_any_element();
+        };
+        let focus = self.collection_focus(
+            &format!("table-{}-{index}", self.page_revision),
+            super::super::scrolling::FocusTarget::Table(index),
+            window,
+            cx,
+        );
+        let palette = self.studio_palette();
+        let compact = self.view().layout == Layout::Compact;
+        let collections = self
+            .view_kind()
+            .is_some_and(|kind| kind.lists_collections());
+        let table = collections.then(|| self.collection_columns(window));
+        let artist = match &page {
+            Page::Album(_, artist) => artist.clone(),
+            _ => String::new(),
+        };
+        // Columns already say what the second line would.
+        let subtitle = (!compact && (!collections || matches!(page, Page::Folder(_))))
+            .then_some(subtitle)
+            .or_else(|| {
+                (!compact && table.is_some_and(|t| t.artist == 0.) && !artist.is_empty())
+                    .then(|| artist.clone())
+            });
+        let activated = page.clone();
+        let play_page = page.clone();
+        let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let number = |width: f32, text: String| {
+            div()
+                .w(px(width))
+                .flex_shrink_0()
+                .text_right()
+                .font_family(mono.clone())
+                .text_xs()
+                .text_color(muted)
+                .child(text)
+        };
+        let round = matches!(page, Page::Artist(_));
+        let size = if compact { 24. } else { 38. };
+        let mut element = div()
+            .id(("group", index))
+            .track_focus(&focus)
+            .tab_stop(true)
+            .key_context("CollectionCard")
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label(format!("Open {title}"))
+            .border_1()
+            .border_color(rgba(0x00000000))
+            .focus_visible(|d| d.border_color(cx.theme().primary))
+            .on_action(
+                cx.listener(move |this, _: &ActivateCollection, window, cx| {
+                    this.navigate(activated.clone(), window, cx)
+                }),
+            )
+            .w_full()
+            .h(px(self.row_height()))
+            .px_3()
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .gap_3()
+            .cursor_pointer()
+            .hover(|s| s.bg(palette.card))
+            .child(
+                div()
+                    .w(px(columns::ARTWORK))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child(row_artwork(cover, size, round, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title.clone()),
+                    )
+                    .when_some(subtitle, |d, subtitle| {
+                        d.child(div().truncate().text_xs().text_color(muted).child(subtitle))
+                    }),
+            );
+        if let Some(table) = table {
+            if table.artist > 0. {
+                element = element.child(
+                    div()
+                        .w(px(table.artist))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(artist),
+                );
+            }
+            if table.year > 0. {
+                let year = stats.year.map(|year| year.to_string());
+                element = element.child(number(table.year, year.unwrap_or_default()));
+            }
+            for (width, value) in [
+                (table.albums, stats.albums.to_string()),
+                (table.tracks, stats.tracks.to_string()),
+                (table.time, duration_label(stats.duration)),
+                (
+                    table.plays,
+                    // A column of zeros says less than an empty one.
+                    if stats.plays == 0 {
+                        String::new()
+                    } else {
+                        stats.plays.to_string()
+                    },
+                ),
+            ] {
+                if width > 0. {
+                    element = element.child(number(width, value));
+                }
+            }
+        }
+        element
+            .child(
+                Button::new(("group-play", index))
+                    .ghost()
+                    .size(px(24.))
+                    .p_0()
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .icon(crate::ui::assets::Solid::Play.icon().size_3())
+                    .accessibility_label(format!("Play {title}"))
+                    .tooltip("Play")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.play_collection(&play_page, cx);
+                    })),
+            )
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .text_color(muted.opacity(0.6)),
+            )
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::ui) fn render_row(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(row) = self.rows.get(index).cloned() else {
+        let Some(row) = self.listed().get(index).cloned() else {
             return div().into_any_element();
         };
         match row {
-            Row::Group {
-                title,
-                subtitle,
-                cover,
-                page,
-            } => {
-                let focus = self.collection_focus(
-                    &format!("table-{}-{index}", self.page_revision),
-                    super::super::scrolling::FocusTarget::Table(index),
-                    window,
-                    cx,
-                );
-                let activated = page.clone();
-                let palette = self.studio_palette();
-                div()
-                    .id(("group", index))
-                    .track_focus(&focus)
-                    .tab_stop(true)
-                    .key_context("CollectionCard")
-                    .role(gpui_kit::accesskit::Role::Button)
-                    .aria_label(format!("Open {title}"))
-                    .focus_visible(|d| {
-                        d.bg(palette.card)
-                            .border_1()
-                            .border_color(cx.theme().primary)
-                    })
-                    .on_action(
-                        cx.listener(move |this, _: &ActivateCollection, window, cx| {
-                            this.navigate(activated.clone(), window, cx)
-                        }),
-                    )
-                    .w_full()
-                    .h(px(54.))
-                    .px_4()
-                    .rounded_xl()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.card))
-                    .child(cover_element(cover, 38., cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::BOLD).child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(subtitle),
-                            ),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronRight).text_color(cx.theme().muted_foreground),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.navigate(page.clone(), window, cx)
-                    }))
-                    .into_any_element()
-            }
+            row @ Row::Group { .. } => self.render_group_row(row, index, window, cx),
             Row::Song {
                 song,
                 entry,
@@ -123,20 +391,22 @@ impl MusicApp {
                         .path
                         .parent()
                         .map(|folder| folder.display().to_string()),
-                    _ => table
-                        .details
-                        .is_none()
-                        .then(|| format!("{} · {}", song.artist, song.album)),
+                    _ if table.shows(Column::Artist) => None,
+                    _ if table.shows(Column::Album) => Some(song.artist.clone()),
+                    _ => Some(format!("{} · {}", song.artist, song.album)),
                 };
+                let compact = self.view().layout == Layout::Compact;
+                let group = SharedString::from(format!("track-row-{index}"));
                 let mut row = div()
                     .id(("track", index))
+                    .group(group.clone())
                     .w_full()
-                    .h(px(52.))
+                    .h(px(self.row_height()))
                     .px_3()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .rounded_xl()
+                    .rounded_lg()
                     .hover(|s| s.bg(palette.card))
                     .when(playing, |s| {
                         s.bg(cx.theme().primary.opacity(if self.preferences.light_theme {
@@ -181,7 +451,7 @@ impl MusicApp {
                                 let number = if matches!(self.page, Page::Album(..)) {
                                     song.track.unwrap_or(index as u32 + 1)
                                 } else if self.page == Page::Search {
-                                    song_index(&self.rows, index).unwrap_or(index) as u32 + 1
+                                    song_index(self.listed(), index).unwrap_or(index) as u32 + 1
                                 } else {
                                     index as u32 + 1
                                 };
@@ -200,7 +470,7 @@ impl MusicApp {
                                 this.play_row(index, queue_index, window, cx);
                             })),
                     )
-                    .when(self.preferences.show_artwork, |row| {
+                    .when(self.row_artwork(), |row| {
                         row.child(cover_element(song.cover.clone(), 38., cx))
                     })
                     .child(
@@ -208,7 +478,7 @@ impl MusicApp {
                             .id(("track-title", index))
                             .flex_1()
                             .min_w_0()
-                            .cursor_pointer()
+                            .when(compact, |d| d.flex().items_baseline().gap_2())
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if event.click_count() == 2 {
                                     this.play_row(index, queue_index, window, cx);
@@ -235,114 +505,15 @@ impl MusicApp {
                                 )
                             }),
                     )
-                    .when_some(table.details, |row, (artist_width, album_width)| {
-                        let artist = song.artist.clone();
-                        let artist_kb = artist.clone();
-                        let album = song.album.clone();
-                        let album_kb = album.clone();
-                        let album_artist = song.album_artist.clone();
-                        let album_artist_kb = album_artist.clone();
-                        let artist_focus = self.collection_focus(
-                            &format!("track-artist-{}-{index}", self.page_revision),
-                            super::super::scrolling::FocusTarget::Table(index),
-                            window,
-                            cx,
-                        );
-                        let album_focus = self.collection_focus(
-                            &format!("track-album-{}-{index}", self.page_revision),
-                            super::super::scrolling::FocusTarget::Table(index),
-                            window,
-                            cx,
-                        );
-                        row.child(
-                            div()
-                                .id(("track-artist", index))
-                                .track_focus(&artist_focus)
-                                .tab_index(0)
-                                .key_context("CollectionCard")
-                                .role(gpui_kit::accesskit::Role::Link)
-                                .aria_label(format!("Artist {}", song.artist))
-                                .focus(|d| d.text_color(cx.theme().primary))
-                                .w(px(artist_width))
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .hover(|d| d.text_color(cx.theme().foreground))
-                                .cursor_pointer()
-                                .child(song.artist.clone())
-                                .on_action(cx.listener(
-                                    move |this, _: &ActivateCollection, window, cx| {
-                                        this.navigate(Page::Artist(artist_kb.clone()), window, cx)
-                                    },
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate(Page::Artist(artist.clone()), window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(("track-album", index))
-                                .track_focus(&album_focus)
-                                .tab_index(0)
-                                .key_context("CollectionCard")
-                                .role(gpui_kit::accesskit::Role::Link)
-                                .aria_label(format!("Album {}", song.album))
-                                .focus(|d| d.text_color(cx.theme().primary))
-                                .w(px(album_width))
-                                .flex_shrink_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .hover(|d| d.text_color(cx.theme().foreground))
-                                .cursor_pointer()
-                                .child(song.album.clone())
-                                .on_action(cx.listener(
-                                    move |this, _: &ActivateCollection, window, cx| {
-                                        this.navigate(
-                                            Page::Album(album_kb.clone(), album_artist_kb.clone()),
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.navigate(
-                                        Page::Album(album.clone(), album_artist.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        )
-                    })
-                    .when(table.format, |row| {
-                        let badge = song.format_badge();
-                        let hires = song.is_hires();
-                        row.child(
-                            div()
-                                .w(px(columns::FORMAT))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .py(px(2.))
-                                        .rounded_full()
-                                        .bg(if hires { palette.gold_bg } else { palette.pill })
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if hires {
-                                            palette.gold
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        })
-                                        .truncate()
-                                        .child(badge),
-                                ),
-                        )
-                    })
+                    .children(
+                        table
+                            .columns
+                            .iter()
+                            .map(|(column, width)| {
+                                self.render_song_cell(&song, *column, *width, index, window, cx)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                     .child(
                         div()
                             .w(px(columns::TIME))
@@ -353,133 +524,98 @@ impl MusicApp {
                             .text_color(cx.theme().muted_foreground)
                             .child(duration_label(song.duration)),
                     );
-                let mut actions =
-                    div()
-                        .w(px(table.actions))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            Button::new(("favorite", index))
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .icon(Icon::new(IconName::Heart).when(song.favorite, |icon| {
-                                    icon.text_color(cx.theme().primary)
-                                }))
-                                .accessibility_label(if song.favorite {
-                                    format!("Remove {} from favorites", song.title)
-                                } else {
-                                    format!("Add {} to favorites", song.title)
-                                })
-                                .selected(song.favorite)
-                                .toggled(song.favorite)
-                                .tooltip(if song.favorite {
-                                    "Remove favorite"
-                                } else {
-                                    "Favorite"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send_library(LibraryCommand::Favorite(id));
-                                    cx.notify();
-                                })),
-                        );
-                if let (Page::Playlist(playlist), Some(entry)) = (self.page.clone(), entry) {
-                    if table.reorder {
-                        actions = actions
-                            .child(
-                                Button::new(("up", index))
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::ChevronUp))
-                                    .accessibility_label("Move track up")
-                                    .tooltip("Move up")
-                                    .disabled(index == 0)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.send_library(LibraryCommand::MoveEntry(
-                                            playlist, entry, -1,
-                                        ))
-                                    })),
-                            )
-                            .child(
-                                Button::new(("down", index))
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::ChevronDown))
-                                    .accessibility_label("Move track down")
-                                    .tooltip("Move down")
-                                    .disabled(index + 1 >= self.rows.len())
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.send_library(LibraryCommand::MoveEntry(
-                                            playlist, entry, 1,
-                                        ))
-                                    })),
-                            );
-                    }
-                    actions = actions.child(
-                        Button::new(("remove", index))
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::X))
-                            .accessibility_label("Remove from playlist")
-                            .tooltip("Remove this playlist entry")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_playlist_entry(playlist, entry);
-                                cx.notify();
-                            })),
-                    );
-                }
-                if table.reorder
-                    && let Some(qindex) = queue_index
-                {
-                    for (label, delta, icon) in [
-                        ("queue-up", -1, IconName::ChevronUp),
-                        ("queue-down", 1, IconName::ChevronDown),
-                    ] {
-                        let action_label = if delta < 0 { "Move up" } else { "Move down" };
-                        actions = actions.child(
-                            Button::new((label, index))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(icon))
-                                .accessibility_label(action_label)
-                                .tooltip(action_label)
-                                .disabled(
-                                    (delta < 0 && qindex == 0)
-                                        || (delta > 0 && qindex + 1 >= self.queue.len()),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.queue
-                                        .move_to(qindex, qindex.saturating_add_signed(delta));
-                                    this.persist_queue();
-                                    this.queue_changed();
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                }
-                if let Some(qindex) = queue_index {
-                    actions = actions.child(
-                        Button::new(("queue-remove", index))
+                let mut actions = div()
+                    .w(px(table.actions))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new(("favorite", index))
                             .ghost()
                             .small()
                             .rounded_full()
-                            .icon(Icon::new(IconName::X))
-                            .accessibility_label("Remove from queue")
-                            .tooltip("Remove from queue")
+                            .icon(player::favorite_icon(song.favorite, cx))
+                            .accessibility_label(if song.favorite {
+                                format!("Remove {} from favorites", song.title)
+                            } else {
+                                format!("Add {} to favorites", song.title)
+                            })
+                            .toggled(song.favorite)
+                            .tooltip(if song.favorite {
+                                "Remove favorite"
+                            } else {
+                                "Favorite"
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.remove_from_queue(qindex);
+                                this.send_library(LibraryCommand::Favorite(id));
                                 cx.notify();
                             })),
                     );
-                }
-                let playlist = if let (Page::Playlist(pl), Some(entry)) = (&self.page, entry) {
-                    Some((*pl, entry))
-                } else {
-                    None
+                let playlist = match (&self.page, entry) {
+                    (Page::Playlist(playlist), Some(entry)) => Some((*playlist, entry)),
+                    _ => None,
                 };
                 if queue_index.is_some() || playlist.is_some() {
+                    // The track menu has these too, so the keyboard skips them.
+                    let mut arrange = div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_around()
+                        .invisible()
+                        .group_hover(group, |d| d.visible());
+                    if table.reorder {
+                        let last = self.rows.len().saturating_sub(1);
+                        for (label, up, icon) in [
+                            ("Move up", true, IconName::ChevronUp),
+                            ("Move down", false, IconName::ChevronDown),
+                        ] {
+                            arrange = arrange.child(
+                                Button::new((label, index))
+                                    .ghost()
+                                    .small()
+                                    .tab_stop(false)
+                                    .icon(Icon::new(icon))
+                                    .accessibility_label(label)
+                                    .tooltip(label)
+                                    .disabled(index == if up { 0 } else { last })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.move_row(
+                                            queue_index,
+                                            playlist,
+                                            if up { -1 } else { 1 },
+                                            cx,
+                                        );
+                                    })),
+                            );
+                        }
+                    }
+                    let label = if playlist.is_some() {
+                        "Remove from playlist"
+                    } else {
+                        "Remove from queue"
+                    };
+                    arrange = arrange.child(
+                        Button::new(("remove", index))
+                            .ghost()
+                            .small()
+                            .tab_stop(false)
+                            .icon(Icon::new(IconName::X))
+                            .accessibility_label(label)
+                            .tooltip(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some((playlist, entry)) = playlist {
+                                    this.remove_playlist_entry(playlist, entry);
+                                } else if let Some(position) = queue_index {
+                                    this.remove_from_queue(position);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                    actions = actions.child(arrange);
+                }
+                if self.can_reorder() {
                     let drag = RowDrag {
                         queue_index,
                         playlist,
@@ -516,114 +652,8 @@ impl MusicApp {
                             cx.notify();
                         }));
                 }
-                let view = cx.entity().downgrade();
                 let build_menu =
-                    move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-                        for label in [
-                            "Play next",
-                            "Add to queue",
-                            "Start radio",
-                            "Favorite / unfavorite",
-                            "Add to playlist",
-                            "Go to album",
-                            "Go to artist",
-                            "Move up",
-                            "Move down",
-                            "Edit metadata",
-                            "Scan ReplayGain",
-                            "Show in folder",
-                            "Track details",
-                        ] {
-                            if matches!(label, "Move up" | "Move down")
-                                && queue_index.is_none()
-                                && playlist.is_none()
-                            {
-                                continue;
-                            }
-                            let view = view.clone();
-                            let song = menu_song.clone();
-                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        match label {
-                                            "Edit metadata" => {
-                                                if song.is_cue_track() {
-                                                    this.status = "CUE tracks are defined by their .cue sheet and cannot be edited individually.".into();
-                                                } else {
-                                                    this.open_metadata(song.id, window, cx)
-                                                }
-                                            }
-                                            "Scan ReplayGain" => {
-                                                this.library.cancel.store(false, Ordering::Relaxed);
-                                                this.status = format!("Scanning ReplayGain for {}…", song.title);
-                                                this.send_library(LibraryCommand::ScanReplayGain {
-                                                    song_ids: vec![song.id],
-                                                    album_mode: false,
-                                                });
-                                            }
-                                            "Play next" => {
-                                                this.queue.play_next(Arc::clone(&song));
-                                                this.persist_queue();
-                                                this.status = "Added to play next.".into();
-                                                this.queue_changed();
-                                            }
-                                            "Add to queue" => {
-                                                this.queue.append(Arc::clone(&song));
-                                                this.persist_queue();
-                                                this.queue_changed();
-                                            }
-                                            "Start radio" => this.start_radio(Arc::clone(&song)),
-                                            "Show in folder" => cx.reveal_path(song.audio_path()),
-                                            "Favorite / unfavorite" => {
-                                                this.send_library(LibraryCommand::Favorite(song.id))
-                                            }
-                                            "Add to playlist" => this.open_overlay(
-                                                Overlay::AddToPlaylist(song.id),
-                                                window,
-                                                cx,
-                                            ),
-                                            "Go to album" => this.navigate(
-                                                Page::Album(
-                                                    song.album.clone(),
-                                                    song.album_artist.clone(),
-                                                ),
-                                                window,
-                                                cx,
-                                            ),
-                                            "Go to artist" => this.navigate(
-                                                Page::Artist(song.artist.clone()),
-                                                window,
-                                                cx,
-                                            ),
-                                            "Move up" | "Move down" => {
-                                                let delta = if label == "Move up" { -1 } else { 1 };
-                                                if let Some(from) = queue_index {
-                                                    if let Some(to) =
-                                                        from.checked_add_signed(delta)
-                                                    {
-                                                        this.queue.move_to(from, to);
-                                                        this.persist_queue();
-                                                        this.queue_changed();
-                                                    }
-                                                } else if let Some((playlist, entry)) = playlist {
-                                                    this.send_library(LibraryCommand::MoveEntry(
-                                                        playlist, entry, delta,
-                                                    ));
-                                                }
-                                            }
-                                            _ => this.open_overlay(
-                                                Overlay::Details(Box::new((*song).clone())),
-                                                window,
-                                                cx,
-                                            ),
-                                        }
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    };
+                    Self::track_menu(menu_song, queue_index, playlist, self.can_reorder(), cx);
                 row.child(
                     actions.child(
                         Button::new(("track-menu", index))
@@ -641,22 +671,249 @@ impl MusicApp {
         }
     }
 
-    pub(in crate::ui) fn render_card(
+    fn move_row(
+        &mut self,
+        queue_index: Option<usize>,
+        playlist: Option<(i64, i64)>,
+        by: isize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(position) = queue_index {
+            self.queue
+                .move_to(position, position.saturating_add_signed(by));
+            self.persist_queue();
+            self.queue_changed();
+        } else if let Some((playlist, entry)) = playlist {
+            self.send_library(LibraryCommand::MoveEntry(playlist, entry, by));
+        }
+        cx.notify();
+    }
+
+    /// One optional column of a track row.
+    fn render_song_cell(
         &self,
+        song: &Song,
+        column: Column,
+        width: f32,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(row) = self.rows.get(index).cloned() else {
-            return div().flex_1().into_any_element();
+        let muted = cx.theme().muted_foreground;
+        let cell = div().w(px(width)).flex_shrink_0().text_xs();
+        let link = match column {
+            Column::Artist => Some(("artist", song.artist.clone(), {
+                Page::Artist(song.artist.clone())
+            })),
+            Column::Album => Some(("album", song.album.clone(), {
+                Page::Album(song.album.clone(), song.album_artist.clone())
+            })),
+            Column::Genre => {
+                let genre = song.split_genres().into_iter().next();
+                Some((
+                    "genre",
+                    song.genre.clone(),
+                    Page::Genre(genre.unwrap_or_else(|| "Unknown genre".into())),
+                ))
+            }
+            _ => None,
         };
-        self.render_collection_card(
-            row,
-            format!("card-{index}"),
-            scrolling::FocusTarget::Gallery(index),
-            window,
+        if let Some((kind, text, page)) = link {
+            let focus = self.collection_focus(
+                &format!("track-{kind}-{}-{index}", self.page_revision),
+                super::super::scrolling::FocusTarget::Table(index),
+                window,
+                cx,
+            );
+            let keyboard_page = page.clone();
+            return cell
+                .flex()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("track-{kind}-{index}")))
+                        .track_focus(&focus)
+                        .tab_index(0)
+                        .key_context("CollectionCard")
+                        .role(gpui_kit::accesskit::Role::Link)
+                        .aria_label(format!("Open {text}"))
+                        .focus(|d| d.text_color(cx.theme().primary))
+                        .truncate()
+                        .text_color(muted)
+                        .hover(|d| d.text_color(cx.theme().foreground))
+                        .cursor_pointer()
+                        .child(text)
+                        .on_action(
+                            cx.listener(move |this, _: &ActivateCollection, window, cx| {
+                                this.navigate(keyboard_page.clone(), window, cx)
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.navigate(page.clone(), window, cx)
+                        })),
+                )
+                .into_any_element();
+        }
+        if column == Column::Format {
+            let palette = self.studio_palette();
+            let hires = song.is_hires();
+            return cell
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(if hires { palette.gold_bg } else { palette.pill })
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if hires { palette.gold } else { muted })
+                        .truncate()
+                        .child(song.format_badge()),
+                )
+                .into_any_element();
+        }
+        let age = |time| mixdio_core::listening::age_label(time, mixdio_core::model::now());
+        let text = match column {
+            Column::Year => song.year.map(|year| year.to_string()),
+            Column::Plays => (song.play_count > 0).then(|| song.play_count.to_string()),
+            Column::LastPlayed => song.last_played.map(age),
+            Column::Added => Some(age(song.added_at)),
+            Column::Size => Some(format!(
+                "{:.1} MB",
+                song.details.file_size as f64 / 1_048_576.
+            )),
+            _ => None,
+        };
+        cell.text_right()
+            .truncate()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(muted)
+            .child(text.unwrap_or_default())
+            .into_any_element()
+    }
+
+    /// One cell of a grid: a collection, or a track with its artwork.
+    pub(in crate::ui) fn render_card(
+        &self,
+        index: usize,
+        cell: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.listed().get(index).cloned() {
+            Some(Row::Song {
+                song,
+                entry,
+                queue_index,
+            }) => self.render_song_card(index, song, entry, queue_index, cell, cx),
+            Some(row) => self.render_collection_card(
+                row,
+                format!("card-{}-{index}", self.page_revision),
+                scrolling::FocusTarget::Gallery(index),
+                cell,
+                window,
+                cx,
+            ),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// A play button that appears over artwork while the pointer is on its card.
+    fn hover_play(id: SharedString, group: SharedString, label: String) -> (Div, Button) {
+        let holder = div()
+            .absolute()
+            .bottom_2()
+            .right_2()
+            .invisible()
+            .group_hover(group, |d| d.visible());
+        let button = Button::new(id)
+            .primary()
+            .rounded_full()
+            .size(px(34.))
+            .p_0()
+            .icon(crate::ui::assets::Solid::Play.icon().size_4())
+            .accessibility_label(label);
+        (holder, button)
+    }
+
+    fn render_song_card(
+        &self,
+        index: usize,
+        song: Arc<Song>,
+        entry: Option<i64>,
+        queue_index: Option<usize>,
+        cell: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.studio_palette();
+        let playing = match queue_index {
+            Some(position) => self.queue.current_index() == Some(position),
+            None => self.queue.current().is_some_and(|s| s.id == song.id),
+        };
+        let playlist = match (&self.page, entry) {
+            (Page::Playlist(playlist), Some(entry)) => Some((*playlist, entry)),
+            _ => None,
+        };
+        let group = SharedString::from(format!("song-card-{index}"));
+        let (holder, play) = Self::hover_play(
+            format!("song-card-play-{index}").into(),
+            group.clone(),
+            format!("Play {}", song.title),
+        );
+        let menu = Self::track_menu(
+            Arc::clone(&song),
+            queue_index,
+            playlist,
+            self.can_reorder(),
             cx,
-        )
+        );
+        div()
+            .id(("song-card", index))
+            .group(group)
+            .w(px(cell))
+            .flex_shrink_0()
+            .p_2()
+            .rounded_xl()
+            .hover(|d| d.bg(palette.card))
+            .child(
+                div()
+                    .relative()
+                    .child(collection_artwork(
+                        song.cover.clone(),
+                        cell - 14.,
+                        false,
+                        cx,
+                    ))
+                    .child(
+                        holder.child(play.on_click(cx.listener(move |this, _, window, cx| {
+                            this.play_row(index, queue_index, window, cx);
+                        }))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .when(playing, |d| d.text_color(cx.theme().primary))
+                    .child(song.title.clone()),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(song.artist.clone()),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.play_row(index, queue_index, window, cx);
+                }
+            }))
+            .context_menu(menu)
+            .into_any_element()
     }
 
     pub(in crate::ui) fn render_collection_card(
@@ -664,6 +921,7 @@ impl MusicApp {
         row: Row,
         key: String,
         target: scrolling::FocusTarget,
+        cell: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -672,16 +930,13 @@ impl MusicApp {
             subtitle,
             cover,
             page,
+            ..
         } = row
         else {
             return div().into_any_element();
         };
         let artist = matches!(page, Page::Artist(_));
-        let tile = (f32::from(window.viewport_size().width)
-            - columns::SIDEBAR_WIDTH
-            - self.drawer_width())
-            / self.gallery_columns as f32
-            - 40.;
+        let tile = cell - 14.;
         let artwork = if let Page::Playlist(id) = page {
             let covers = self
                 .snapshot
@@ -728,10 +983,18 @@ impl MusicApp {
         };
         let focus = self.collection_focus(&key, target, window, cx);
         let keyboard_page = page.clone();
+        let play_page = page.clone();
         let label = format!("{title}, {subtitle}");
         let palette = self.studio_palette();
+        let group = SharedString::from(format!("group-{key}"));
+        let (holder, play) = Self::hover_play(
+            format!("play-{key}").into(),
+            group.clone(),
+            format!("Play {title}"),
+        );
         div()
             .id(SharedString::from(key))
+            .group(group)
             .track_focus(&focus)
             .tab_index(0)
             .key_context("CollectionCard")
@@ -745,17 +1008,24 @@ impl MusicApp {
                     this.navigate(keyboard_page.clone(), window, cx)
                 }),
             )
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_3()
-            .rounded_2xl()
+            .w(px(cell))
+            .flex_shrink_0()
+            .p(px(6.))
+            .rounded_xl()
             .cursor_pointer()
             .hover(|d| d.bg(palette.card))
             .active(|d| d.bg(palette.card_high))
-            .child(artwork)
+            .child(
+                div()
+                    .relative()
+                    .child(artwork)
+                    .child(
+                        holder.child(play.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.play_collection(&play_page, cx);
+                        }))),
+                    ),
+            )
             .child(
                 div()
                     .mt_2()

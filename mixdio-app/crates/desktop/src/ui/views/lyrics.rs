@@ -1,50 +1,113 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025-2026 Tremors and contributors
 
-//! Variable-height lyric rows keep complete lines readable at every width.
+//! Lyrics that keep the current line in the middle. Variable-height rows keep complete lines
+//! readable at every width.
 use super::*;
+
 impl MusicApp {
-    pub(in crate::ui) fn render_lyrics(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = self.studio_palette();
-        let synced = !self.lyric_lines.is_empty();
-        if !synced && self.lyric_plain_lines.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .p_8()
-                .child(self.render_lyric_tools(cx))
-                .child(
-                    div()
-                        .size(px(80.))
-                        .rounded_2xl()
-                        .bg(palette.card)
-                        .border_1()
-                        .border_color(palette.hairline)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(IconName::Mic).size_10().text_color(cx.theme().primary)),
-                )
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .child("Every song has a story"),
-                )
-                .child(
-                    div()
-                        .max_w(px(400.))
-                        .text_sm()
-                        .text_center()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Lyrics appear here when your track contains them. You can also place a matching .lrc, .ttml or .txt file beside your song."),
-                )
-                .into_any_element();
+    pub(in crate::ui) fn render_lyrics(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.lyric_lines.is_empty() && self.lyric_plain_lines.is_empty() {
+            return self.render_empty(
+                "No lyrics for this song",
+                "Lyrics appear here when your track contains them. You can also place a matching .lrc, .ttml or .txt file beside your song.",
+                IconName::Mic,
+                false,
+                cx,
+            );
         }
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .justify_center()
+            .child(self.render_lyric_lines(false, window, cx))
+            .into_any_element()
+    }
+
+    /// Timing and editing are occasional tasks, so their controls stay hidden until asked for.
+    pub(in crate::ui) fn lyric_tools_button(&self, cx: &mut Context<Self>) -> Button {
+        let label = if self.lyric_tools {
+            "Hide lyric options"
+        } else {
+            "Lyric options"
+        };
+        Button::new("lyric-tools")
+            .ghost()
+            .small()
+            .rounded_full()
+            .icon(Icon::new(IconName::Settings2).size_4())
+            .selected(self.lyric_tools)
+            .toggled(self.lyric_tools)
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.lyric_tools = !this.lyric_tools;
+                cx.notify();
+            }))
+    }
+
+    /// Bring the current line towards the middle a little more with each frame.
+    fn center_lyrics(&self, window: &mut Window) {
+        let Some(index) = self.lyric_index.filter(|_| self.lyric_follow) else {
+            return;
+        };
+        let view = self.lyrics_scroll.viewport_bounds();
+        if view.size.height <= px(0.) {
+            window.request_animation_frame();
+            return;
+        }
+        let Some(line) = self.lyrics_scroll.bounds_for_item(index) else {
+            self.lyrics_scroll.scroll_to_reveal_item(index);
+            window.request_animation_frame();
+            return;
+        };
+        let distance = line.center().y - view.center().y;
+        if distance.abs() < px(1.) {
+            return;
+        }
+        let far = distance.abs() > view.size.height;
+        self.lyrics_scroll
+            .scroll_by(if self.preferences.reduce_motion || far {
+                distance
+            } else {
+                distance * 0.16
+            });
+        window.request_animation_frame();
+    }
+
+    /// Lyric lines for the lyrics page, or in larger type for fullscreen.
+    pub(in crate::ui) fn render_lyric_lines(
+        &mut self,
+        large: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let synced = !self.lyric_lines.is_empty();
+        if synced {
+            self.center_lyrics(window);
+        }
+        // Space before the first and after the last line lets both reach the middle.
+        let half = if synced {
+            f32::from(window.viewport_size().height) * if large { 0.45 } else { 0.3 }
+        } else {
+            40.
+        };
+        let last = if synced {
+            self.lyric_lines.len()
+        } else {
+            self.lyric_plain_lines.len()
+        }
+        .saturating_sub(1);
+        let below = if large {
+            half
+        } else {
+            half + columns::DOCK_SPACE
+        };
         let lines = self.lyric_lines.clone();
         let plain = self.lyric_plain_lines.clone();
         let active = active_line(&lines, self.lyric_position());
@@ -71,7 +134,7 @@ impl MusicApp {
                             (
                                 word.start..word.end,
                                 HighlightStyle {
-                                    color: Some(cx.theme().primary),
+                                    color: Some(cx.theme().foreground),
                                     ..Default::default()
                                 },
                             )
@@ -106,26 +169,41 @@ impl MusicApp {
                         cx,
                     )
                 });
-                div()
+                let line = div()
                     .id(("lyric", index))
                     .w_full()
-                    .px_8()
-                    .py_3()
-                    .rounded_2xl()
-                    .min_h(px(if synced { 72. } else { 40. }))
-                    .when(synced, |d| d.text_2xl().cursor_pointer())
-                    .when(!synced, |d| d.text_lg())
-                    .text_color(
-                        if is_active && lines.get(index).is_none_or(|line| line.words.is_empty()) {
-                            cx.theme().foreground
-                        } else if is_active {
-                            cx.theme().foreground.opacity(0.85)
+                    .px_5()
+                    .rounded_xl()
+                    .when(synced, |d| {
+                        // One weight for every line, so none of them wraps differently when sung.
+                        d.py_2()
+                            .cursor_pointer()
+                            .font_weight(FontWeight::BOLD)
+                            .hover(|d| d.text_color(cx.theme().foreground.opacity(0.7)))
+                    })
+                    .when(!synced, |d| d.py_1().font_weight(FontWeight::MEDIUM))
+                    .text_size(px(match (large, synced) {
+                        (true, true) => 30.,
+                        (true, false) => 20.,
+                        (false, true) => 24.,
+                        (false, false) => 17.,
+                    }))
+                    .line_height(relative(1.35))
+                    .text_color(if is_active || !synced {
+                        cx.theme().foreground.opacity(if highlights.is_empty() {
+                            0.95
                         } else {
-                            cx.theme().muted_foreground.opacity(0.75)
-                        },
-                    )
-                    .when(is_active, |d| d.font_weight(FontWeight::EXTRA_BOLD))
-                    .when(!is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            0.6
+                        })
+                    } else {
+                        // Lines fade with distance, unless the listener scrolls to read them.
+                        let distance = active.map_or(index, |active| active.abs_diff(index));
+                        cx.theme().foreground.opacity(if this.lyric_follow {
+                            (0.48 - 0.07 * distance as f32).max(0.16)
+                        } else {
+                            0.45
+                        })
+                    })
                     .when_some(focus, |d, focus| {
                         d.track_focus(&focus)
                             .tab_index(0)
@@ -138,34 +216,60 @@ impl MusicApp {
                     .when_some(seconds, |d, seconds| {
                         d.on_action(cx.listener(move |this, _: &ActivateCollection, _, cx| {
                             this.seek_to(seconds + offset);
+                            this.lyric_follow = true;
                             cx.notify();
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.seek_to(seconds + offset);
+                            this.lyric_follow = true;
                             cx.notify();
                         }))
-                    })
+                    });
+                div()
+                    .w_full()
+                    .when(index == 0, |d| d.pt(px(half)))
+                    .when(index == last, |d| d.pb(px(below)))
+                    .child(line)
                     .into_any_element()
             })
             .unwrap_or_else(|_| div().into_any_element())
         })
-        .flex_1()
-        .min_h_0();
+        .size_full();
         div()
+            .relative()
             .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(self.render_lyric_tools(cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(lyrics)
-                    .child(Scrollbar::vertical(&self.lyrics_scroll)),
-            )
+            .min_w_0()
+            .h_full()
+            .max_w(px(760.))
+            .child(lyrics)
+            .when(!large, |d| {
+                d.child(Scrollbar::vertical(&self.lyrics_scroll))
+            })
+            .when(synced && !self.lyric_follow, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(if large {
+                            24.
+                        } else {
+                            columns::DOCK_SPACE + 12.
+                        }))
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            Button::new("follow-lyrics")
+                                .small()
+                                .rounded_full()
+                                .px_4()
+                                .label("Follow lyrics")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.lyric_follow = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .into_any_element()
     }
 }

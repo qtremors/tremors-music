@@ -17,6 +17,7 @@ mod lyric_editor;
 mod metadata;
 mod motion;
 mod navigation;
+mod panels;
 mod playback;
 mod queue_tools;
 mod runtime;
@@ -44,11 +45,12 @@ use mixdio_core::{
         BrowsePage as Page, BrowseRow as Row, artist_albums, build_rows, song_index, visible_songs,
     },
     lyrics::{active_line, parse_lrc},
-    model::{Snapshot, Song, count_label, duration_label},
+    model::{Snapshot, Song, count_label, duration_label, total_label},
     playback::{self as audio, AudioCommand, AudioEvent, AudioHandle},
     queue::Queue,
     service::{self, LibraryCommand, LibraryEvent, LibraryHandle},
-    settings::{AlbumSort, AppPaths, Preferences, RepeatMode, SongSort},
+    settings::{AppPaths, Preferences, RepeatMode},
+    views::{Column, Layout, PageView, SortKey, ViewKind},
 };
 use std::{
     path::PathBuf,
@@ -175,6 +177,8 @@ pub(in crate::ui) enum RightDrawer {
 }
 
 struct MusicApp {
+    panels: panels::Panels,
+    cells: panels::Cells,
     backup_review: Option<backup::BackupReview>,
     selection_mode: bool,
     selected_songs: std::collections::HashSet<i64>,
@@ -277,6 +281,8 @@ struct MusicApp {
     lyric_plain_lines: Arc<Vec<String>>,
     lyrics_source: Option<(i64, String)>,
     lyric_follow: bool,
+    /// Whether timing and editing controls are shown with the lyrics.
+    lyric_tools: bool,
     lyric_index: Option<usize>,
     lyric_lines: Arc<Vec<mixdio_core::lyrics::LyricLine>>,
     media: Option<crate::media::Controls>,

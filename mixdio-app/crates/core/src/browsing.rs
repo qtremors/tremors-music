@@ -4,49 +4,15 @@
 use crate::{
     model::{Snapshot, Song, count_label},
     queue::Queue,
-    settings::{AlbumSort, Preferences, SongSort},
+    settings::Preferences,
     text::{Words, contains_lowercase, natural_key},
+    views::{GroupLabel, PageView, SortKey, ViewKind, sort_collections, sort_songs},
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
 };
-
-/// Sort shared songs in place. Text sorts ignore case and order embedded numbers by value.
-pub fn sort_songs(songs: &mut [Arc<Song>], sort: SongSort, descending: bool) {
-    let mut keyed: Vec<(String, String, Arc<Song>)> = songs
-        .iter()
-        .map(|song| {
-            let primary = match sort {
-                SongSort::Artist => natural_key(&song.artist),
-                SongSort::Album => natural_key(&song.album),
-                _ => String::new(),
-            };
-            (primary, natural_key(&song.title), Arc::clone(song))
-        })
-        .collect();
-    keyed.sort_unstable_by(|(primary_a, title_a, a), (primary_b, title_b, b)| {
-        let order = match sort {
-            SongSort::Title => std::cmp::Ordering::Equal,
-            SongSort::Artist => primary_a.cmp(primary_b),
-            SongSort::Album => primary_a
-                .cmp(primary_b)
-                .then(a.disc.cmp(&b.disc))
-                .then(a.track.cmp(&b.track)),
-            SongSort::Duration => a.duration.total_cmp(&b.duration),
-            SongSort::Year => a.year.cmp(&b.year),
-            SongSort::Added => a.added_at.cmp(&b.added_at),
-            SongSort::Size => a.details.file_size.cmp(&b.details.file_size),
-        }
-        .then_with(|| title_a.cmp(title_b))
-        .then(a.id.cmp(&b.id));
-        if descending { order.reverse() } else { order }
-    });
-    for (slot, (_, _, song)) in songs.iter_mut().zip(keyed) {
-        *slot = song;
-    }
-}
 
 pub fn search_rank(song: &Song, query: &str) -> u8 {
     rank(song, &query.trim().to_lowercase())
@@ -112,7 +78,40 @@ pub enum BrowseRow {
         subtitle: String,
         cover: Option<PathBuf>,
         page: BrowsePage,
+        stats: GroupStats,
     },
+}
+
+/// Totals of a collection, for ordering and for the columns of a collection list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupStats {
+    pub tracks: usize,
+    /// Distinct albums. Counted for artists, genres, and folders only.
+    pub albums: usize,
+    pub duration: f64,
+    pub plays: u64,
+    pub size: u64,
+    /// Most recent addition and play.
+    pub added: i64,
+    pub last_played: Option<i64>,
+    /// Latest release year, and the first genre found.
+    pub year: Option<u32>,
+    pub genre: String,
+}
+
+impl GroupStats {
+    fn add(&mut self, song: &Song) {
+        self.tracks += 1;
+        self.duration += song.duration;
+        self.plays += u64::from(song.play_count);
+        self.size += song.details.file_size;
+        self.added = self.added.max(song.added_at);
+        self.last_played = self.last_played.max(song.last_played);
+        self.year = self.year.max(song.year);
+        if self.genre.is_empty() && !song.genre.is_empty() {
+            self.genre.clone_from(&song.genre);
+        }
+    }
 }
 
 impl BrowseRow {
@@ -125,28 +124,56 @@ impl BrowseRow {
     }
 }
 
-/// Order collections by title, then by their secondary text for identical titles.
-fn sort_groups(rows: &mut [BrowseRow]) {
-    rows.sort_by_cached_key(|row| match row {
+/// Order collections as a page asks. The artist of an album is in its page, not its subtitle.
+fn sort_groups(rows: &mut [BrowseRow], view: PageView) {
+    sort_collections(rows, view.sort, view.descending, |row| match row {
         BrowseRow::Group {
-            title, subtitle, ..
-        } => (natural_key(title), natural_key(subtitle)),
-        BrowseRow::Song { .. } => Default::default(),
+            title,
+            subtitle,
+            page,
+            stats,
+            ..
+        } => {
+            let artist = match page {
+                BrowsePage::Album(_, artist) => artist,
+                _ => subtitle,
+            };
+            Some((GroupLabel { title, artist }, stats))
+        }
+        BrowseRow::Song { .. } => None,
     });
 }
 
-/// Track count and first available cover of a collection.
-#[derive(Default)]
-struct Tally {
-    count: usize,
-    cover: Option<PathBuf>,
+/// Order collections that accompany tracks, such as search results, by name.
+fn sort_by_name(rows: &mut [BrowseRow]) {
+    let view = PageView {
+        sort: SortKey::Title,
+        descending: false,
+        ..ViewKind::Albums.default_view()
+    };
+    sort_groups(rows, view);
 }
 
-impl Tally {
-    fn add(&mut self, song: &Song) {
-        self.count += 1;
+/// Totals and first available cover of a collection.
+#[derive(Default)]
+struct Tally<'a> {
+    stats: GroupStats,
+    cover: Option<PathBuf>,
+    albums: HashSet<(&'a str, &'a str)>,
+}
+
+impl<'a> Tally<'a> {
+    fn add(&mut self, song: &'a Song) {
+        self.stats.add(song);
         if self.cover.is_none() {
             self.cover.clone_from(&song.cover);
+        }
+    }
+
+    fn add_with_album(&mut self, song: &'a Song) {
+        self.add(song);
+        if self.albums.insert((&song.album, &song.album_artist)) {
+            self.stats.albums += 1;
         }
     }
 }
@@ -175,6 +202,10 @@ pub fn build_rows(
     use BrowseRow as Row;
     let mut rows = Vec::new();
     let songs = &snapshot.songs;
+    let view = ViewKind::of(page).map_or_else(
+        || ViewKind::Songs.default_view(),
+        |kind| preferences.view(kind),
+    );
     let q = query.trim().to_lowercase();
     let words = Words::new(query);
     let by_id = || -> HashMap<i64, &Arc<Song>> { songs.iter().map(|s| (s.id, s)).collect() };
@@ -193,40 +224,41 @@ pub fn build_rows(
                 {
                     continue;
                 }
-                let mut count = 0usize;
-                let mut cover = None;
-                for s in songs.iter().filter(|s| s.path.starts_with(root)) {
-                    count += 1;
-                    if cover.is_none() {
-                        cover = s.cover.clone();
-                    }
+                let mut tally = Tally::default();
+                for song in songs.iter().filter(|s| s.path.starts_with(root)) {
+                    tally.add_with_album(song);
                 }
                 rows.push(Row::Group {
                     title,
-                    subtitle: format!("{} · {}", count_label(count, "song"), root.display()),
-                    cover,
+                    subtitle: format!(
+                        "{} · {}",
+                        count_label(tally.stats.tracks, "song"),
+                        root.display()
+                    ),
+                    cover: tally.cover,
                     page: Page::Folder(root.clone()),
+                    stats: tally.stats,
                 });
             }
+            sort_groups(&mut rows, view);
         }
         Page::Folder(folder) => {
-            let mut children = BTreeMap::<PathBuf, (usize, Option<PathBuf>)>::new();
+            let mut children = BTreeMap::<PathBuf, Tally>::new();
             let mut direct_songs = Vec::new();
             for song in songs {
                 if let Ok(relative) = song.path.strip_prefix(folder) {
                     let parts: Vec<_> = relative.components().collect();
                     if parts.len() > 1 {
-                        let entry = children.entry(folder.join(parts[0])).or_insert((0, None));
-                        entry.0 += 1;
-                        if entry.1.is_none() {
-                            entry.1 = song.cover.clone();
-                        }
+                        children
+                            .entry(folder.join(parts[0]))
+                            .or_default()
+                            .add_with_album(song);
                     } else if song.matches_words(&words) {
                         direct_songs.push(Arc::clone(song));
                     }
                 }
             }
-            sort_songs(&mut direct_songs, preferences.sort, preferences.descending);
+            sort_songs(&mut direct_songs, view.sort, view.descending);
             let mut folders: Vec<_> = children
                 .into_iter()
                 .filter(|(path, _)| {
@@ -235,28 +267,24 @@ pub fn build_rows(
                             .file_name()
                             .is_some_and(|name| name.to_string_lossy().to_lowercase().contains(&q))
                 })
-                .map(|(path, (count, cover))| Row::Group {
+                .map(|(path, tally)| Row::Group {
                     title: path
                         .file_name()
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
-                    subtitle: count_label(count, "song"),
-                    cover,
+                    subtitle: count_label(tally.stats.tracks, "song"),
+                    cover: tally.cover,
                     page: Page::Folder(path),
+                    stats: tally.stats,
                 })
                 .collect();
-            sort_groups(&mut folders);
+            sort_groups(&mut folders, view);
             folders.extend(direct_songs.into_iter().map(Row::song));
             return folders;
         }
         Page::Albums => {
-            return album_rows(
-                songs,
-                &q,
-                preferences.album_sort,
-                preferences.albums_descending,
-            );
+            return album_rows(songs, &q, view);
         }
         Page::Artists => {
             let mut credits = ArtistCredits::default();
@@ -264,9 +292,10 @@ pub fn build_rows(
             for song in songs {
                 for artist in credits.of(song) {
                     if let Some(tally) = groups.get_mut(artist) {
-                        tally.add(song);
+                        tally.add_with_album(song);
                     } else {
-                        groups.entry(artist.clone()).or_default().add(song);
+                        let tally = groups.entry(artist.clone()).or_default();
+                        tally.add_with_album(song);
                     }
                 }
             }
@@ -276,26 +305,30 @@ pub fn build_rows(
                 }
                 rows.push(Row::Group {
                     title: artist.clone(),
-                    subtitle: count_label(tally.count, "track"),
+                    subtitle: count_label(tally.stats.tracks, "track"),
                     cover: snapshot
                         .artwork
                         .get(&format!("artist:{artist}"))
                         .cloned()
                         .or(tally.cover),
                     page: Page::Artist(artist),
+                    stats: tally.stats,
                 });
             }
-            sort_groups(&mut rows);
+            sort_groups(&mut rows, view);
         }
         Page::Genres => {
             let mut groups: BTreeMap<String, Tally> = BTreeMap::new();
             for song in songs {
                 let genres = song.split_genres();
                 if genres.is_empty() {
-                    groups.entry("Unknown genre".into()).or_default().add(song);
+                    groups
+                        .entry("Unknown genre".into())
+                        .or_default()
+                        .add_with_album(song);
                 } else {
                     for genre in genres {
-                        groups.entry(genre).or_default().add(song);
+                        groups.entry(genre).or_default().add_with_album(song);
                     }
                 }
             }
@@ -305,12 +338,13 @@ pub fn build_rows(
                 }
                 rows.push(Row::Group {
                     title: genre.clone(),
-                    subtitle: count_label(tally.count, "track"),
+                    subtitle: count_label(tally.stats.tracks, "track"),
                     cover: tally.cover,
                     page: Page::Genre(genre),
+                    stats: tally.stats,
                 });
             }
-            sort_groups(&mut rows);
+            sort_groups(&mut rows, view);
         }
         Page::Playlists => {
             let by_id = by_id();
@@ -318,27 +352,26 @@ pub fn build_rows(
                 if !q.is_empty() && !pl.name.to_lowercase().contains(&q) {
                     continue;
                 }
+                let mut tally = Tally::default();
+                for song in pl.entries.iter().filter_map(|e| by_id.get(&e.song_id)) {
+                    tally.add(song);
+                }
                 rows.push(Row::Group {
                     title: pl.name.clone(),
-                    subtitle: count_label(
-                        pl.entries
-                            .iter()
-                            .filter(|e| by_id.contains_key(&e.song_id))
-                            .count(),
-                        "track",
-                    ),
+                    subtitle: count_label(tally.stats.tracks, "track"),
                     cover: snapshot
                         .artwork
                         .get(&format!("playlist:{}", pl.id))
                         .cloned()
-                        .or_else(|| {
-                            pl.entries
-                                .iter()
-                                .filter_map(|e| by_id.get(&e.song_id))
-                                .find_map(|s| s.cover.clone())
-                        }),
+                        .or(tally.cover),
                     page: Page::Playlist(pl.id),
+                    stats: tally.stats,
                 });
+            }
+            match view.sort {
+                SortKey::Default if view.descending => rows.reverse(),
+                SortKey::Default => {}
+                _ => sort_groups(&mut rows, view),
             }
         }
         Page::SmartPlaylist(id) => {
@@ -347,8 +380,10 @@ pub fn build_rows(
                 let smart = crate::smart::Query::parse(&sp.query);
                 let mut selected = smart.select(songs);
                 selected.retain(|s| s.matches_words(&words));
-                if !smart.is_ordered() {
-                    sort_songs(&mut selected, preferences.sort, preferences.descending);
+                if view.sort == SortKey::Default && !smart.is_ordered() {
+                    sort_songs(&mut selected, SortKey::Title, view.descending);
+                } else {
+                    reorder(&mut selected, view);
                 }
                 rows = selected.into_iter().map(Row::song).collect();
             }
@@ -388,44 +423,65 @@ pub fn build_rows(
                     subtitle: "Artist".into(),
                     cover,
                     page: Page::Artist(artist),
+                    stats: GroupStats::default(),
                 });
             }
-            sort_groups(&mut rows);
+            sort_by_name(&mut rows);
             let mut matching: Vec<_> = albums
                 .into_iter()
                 .filter_map(|((album, artist), tally)| {
+                    let tally = tally?;
                     Some(Row::Group {
                         title: album.to_owned(),
                         subtitle: format!("Album · {artist}"),
-                        cover: tally?.cover,
+                        cover: tally.cover,
                         page: Page::Album(album.to_owned(), artist.to_owned()),
+                        stats: tally.stats,
                     })
                 })
                 .collect();
-            sort_groups(&mut matching);
+            sort_by_name(&mut matching);
             rows.extend(matching);
             let smart = crate::smart::Query::parse(query);
             let mut selected = smart.select(songs);
-            if !smart.is_ordered() {
+            if view.sort == SortKey::Default && !smart.is_ordered() {
                 selected.sort_by_cached_key(|s| (rank(s, &q), natural_key(&s.title)));
             }
+            reorder(&mut selected, view);
             rows.extend(selected.into_iter().map(Row::song));
         }
         Page::Playlist(id) => {
             let by_id = by_id();
             if let Some(pl) = snapshot.playlists.iter().find(|pl| pl.id == *id) {
-                for entry in &pl.entries {
-                    if let Some(song) = by_id
-                        .get(&entry.song_id)
-                        .filter(|s| s.matches_words(&words))
-                    {
-                        rows.push(Row::Song {
-                            song: Arc::clone(song),
-                            entry: Some(entry.id),
-                            queue_index: None,
-                        });
+                let mut entries: Vec<_> = pl
+                    .entries
+                    .iter()
+                    .filter_map(|entry| Some((entry.id, *by_id.get(&entry.song_id)?)))
+                    .filter(|(_, song)| song.matches_words(&words))
+                    .collect();
+                match view.sort {
+                    SortKey::Default if view.descending => entries.reverse(),
+                    SortKey::Default => {}
+                    _ => {
+                        // A playlist can hold a track twice, so sort tracks and match entries up.
+                        let mut songs: Vec<_> =
+                            entries.iter().map(|(_, song)| Arc::clone(song)).collect();
+                        songs.sort_unstable_by_key(|song| song.id);
+                        songs.dedup_by_key(|song| song.id);
+                        sort_songs(&mut songs, view.sort, view.descending);
+                        let place: HashMap<i64, usize> = songs
+                            .iter()
+                            .enumerate()
+                            .map(|(place, song)| (song.id, place))
+                            .collect();
+                        entries.sort_by_key(|(_, song)| place[&song.id]);
                     }
                 }
+                rows.extend(entries.into_iter().map(|(entry, song)| Row::Song {
+                    song: Arc::clone(song),
+                    entry: Some(entry),
+                    queue_index: None,
+                }));
             }
         }
         Page::Queue => {
@@ -440,12 +496,10 @@ pub fn build_rows(
             }
         }
         Page::Issue(issue) => {
-            rows = issue
-                .find(songs)
-                .into_iter()
-                .filter(|s| s.matches_words(&words))
-                .map(Row::song)
-                .collect();
+            let mut found = issue.find(songs);
+            found.retain(|s| s.matches_words(&words));
+            reorder(&mut found, view);
+            rows = found.into_iter().map(Row::song).collect();
         }
         Page::Home
         | Page::Listening
@@ -475,20 +529,33 @@ pub fn build_rows(
                 })
                 .cloned()
                 .collect();
-            match page {
-                Page::RecentlyPlayed => {
-                    selected.sort_by_key(|s| std::cmp::Reverse((s.last_played, s.id)))
+            if matches!(page, Page::Album(..)) && view.sort == SortKey::Default {
+                selected.sort_by_cached_key(|s| {
+                    (
+                        s.disc.unwrap_or(1),
+                        s.track.unwrap_or(0),
+                        natural_key(&s.title),
+                    )
+                });
+                if view.descending {
+                    selected.reverse();
                 }
-                Page::Recent => selected.sort_by_key(|s| std::cmp::Reverse((s.added_at, s.id))),
-                Page::MostPlayed => selected.sort_by_key(|s| std::cmp::Reverse(s.play_count)),
-                Page::Album(..) => selected
-                    .sort_by_key(|s| (s.disc.unwrap_or(1), s.track.unwrap_or(0), s.title.clone())),
-                _ => sort_songs(&mut selected, preferences.sort, preferences.descending),
+            } else {
+                sort_songs(&mut selected, view.sort, view.descending);
             }
             rows = selected.into_iter().map(Row::song).collect();
         }
     }
     rows
+}
+
+/// Apply a chosen order to tracks that already have one of their own.
+fn reorder(songs: &mut [Arc<Song>], view: PageView) {
+    match view.sort {
+        SortKey::Default if view.descending => songs.reverse(),
+        SortKey::Default => {}
+        key => sort_songs(songs, key, view.descending),
+    }
 }
 
 /// Tracks in visible order, preserving duplicate playlist and queue entries.
@@ -549,6 +616,7 @@ pub fn home_sections(snapshot: &Snapshot) -> Vec<HomeSection> {
         subtitle: key.1.to_owned(),
         cover: albums.get(key).and_then(|shelf| shelf.cover.clone()),
         page: BrowsePage::Album(key.0.to_owned(), key.1.to_owned()),
+        stats: GroupStats::default(),
     };
     recent.sort_by_key(|(added, _)| std::cmp::Reverse(*added));
     rotation.sort_by_key(|(plays, _)| std::cmp::Reverse(*plays));
@@ -630,21 +698,12 @@ impl Overview {
 fn album_rows<'a>(
     songs: impl IntoIterator<Item = &'a Arc<Song>>,
     lowercase_query: &str,
-    sort: AlbumSort,
-    descending: bool,
+    view: PageView,
 ) -> Vec<BrowseRow> {
-    #[derive(Default)]
-    struct Album {
-        tally: Tally,
-        year: Option<u32>,
-        added: i64,
-    }
-    let mut groups: HashMap<(&str, &str), Album> = HashMap::new();
+    let mut groups: HashMap<(&str, &str), Tally> = HashMap::new();
     for song in songs {
         let album = groups.entry((&song.album, &song.album_artist)).or_default();
-        album.tally.add(song);
-        album.year = album.year.max(song.year);
-        album.added = album.added.max(song.added_at);
+        album.add(song);
     }
     let mut albums: Vec<_> = groups
         .into_iter()
@@ -652,39 +711,20 @@ fn album_rows<'a>(
             lowercase_query.is_empty()
                 || contains_lowercase(&format!("{title} {artist}"), lowercase_query)
         })
-        .map(|((title, artist), album)| {
-            let keys = (natural_key(title), natural_key(artist));
-            (keys, title, artist, album)
+        .map(|((title, artist), album)| BrowseRow::Group {
+            title: title.to_owned(),
+            subtitle: format!("{artist} · {}", count_label(album.stats.tracks, "track")),
+            cover: album.cover,
+            page: BrowsePage::Album(title.to_owned(), artist.to_owned()),
+            stats: album.stats,
         })
         .collect();
-    albums.sort_by(
-        |((title_a, artist_a), raw_a, by_a, a), ((title_b, artist_b), raw_b, by_b, b)| {
-            let order = match sort {
-                AlbumSort::Title => std::cmp::Ordering::Equal,
-                AlbumSort::Artist => artist_a.cmp(artist_b).then(a.year.cmp(&b.year)),
-                AlbumSort::Year => a.year.cmp(&b.year),
-                AlbumSort::Added => a.added.cmp(&b.added),
-            }
-            .then_with(|| title_a.cmp(title_b))
-            .then_with(|| artist_a.cmp(artist_b))
-            // Titles that differ only by case still need a stable order.
-            .then_with(|| (raw_a, by_a).cmp(&(raw_b, by_b)));
-            if descending { order.reverse() } else { order }
-        },
-    );
+    sort_groups(&mut albums, view);
     albums
-        .into_iter()
-        .map(|(_, title, artist, album)| BrowseRow::Group {
-            title: title.to_owned(),
-            subtitle: format!("{artist} · {}", count_label(album.tally.count, "track")),
-            cover: album.tally.cover,
-            page: BrowsePage::Album(title.to_owned(), artist.to_owned()),
-        })
-        .collect()
 }
 
 /// Include albums containing the selected performer, including compilation records.
-pub fn artist_albums(snapshot: &Snapshot, artist: &str) -> Vec<BrowseRow> {
+pub fn artist_albums(snapshot: &Snapshot, artist: &str, view: PageView) -> Vec<BrowseRow> {
     let albums: HashSet<_> = snapshot
         .songs
         .iter()
@@ -701,7 +741,6 @@ pub fn artist_albums(snapshot: &Snapshot, artist: &str) -> Vec<BrowseRow> {
             .iter()
             .filter(|song| albums.contains(&(&song.album, &song.album_artist))),
         "",
-        AlbumSort::Title,
-        false,
+        view,
     )
 }
