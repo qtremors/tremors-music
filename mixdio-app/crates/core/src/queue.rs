@@ -4,6 +4,7 @@
 use crate::{model::Song, settings::RepeatMode};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,7 +17,7 @@ pub struct QueueState {
 
 #[derive(Clone, Debug, Default)]
 pub struct Queue {
-    tracks: Vec<Song>,
+    tracks: Vec<Arc<Song>>,
     order: Vec<usize>,
     cursor: Option<usize>,
     pub shuffle: bool,
@@ -24,8 +25,8 @@ pub struct Queue {
 }
 
 impl Queue {
-    pub fn replace(&mut self, tracks: Vec<Song>, selected: usize) {
-        self.tracks = tracks;
+    pub fn replace<S: Into<Arc<Song>>>(&mut self, tracks: Vec<S>, selected: usize) {
+        self.tracks = tracks.into_iter().map(Into::into).collect();
         self.order = (0..self.tracks.len()).collect();
         self.cursor = if selected < self.tracks.len() {
             Some(selected)
@@ -37,7 +38,7 @@ impl Queue {
         }
     }
 
-    pub fn current(&self) -> Option<&Song> {
+    pub fn current(&self) -> Option<&Arc<Song>> {
         self.cursor
             .and_then(|i| self.order.get(i))
             .and_then(|i| self.tracks.get(*i))
@@ -52,11 +53,15 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
-    pub fn ordered(&self) -> Vec<Song> {
+    /// Track at a position in play order.
+    pub fn get(&self, index: usize) -> Option<&Arc<Song>> {
+        self.order.get(index).and_then(|i| self.tracks.get(*i))
+    }
+    pub fn ordered(&self) -> Vec<Arc<Song>> {
         self.order.iter().map(|i| self.tracks[*i].clone()).collect()
     }
 
-    pub fn select(&mut self, index: usize) -> Option<Song> {
+    pub fn select(&mut self, index: usize) -> Option<Arc<Song>> {
         if index >= self.order.len() {
             return None;
         }
@@ -64,7 +69,7 @@ impl Queue {
         self.current().cloned()
     }
 
-    pub fn peek_next(&self, automatic: bool) -> Option<&Song> {
+    pub fn peek_next(&self, automatic: bool) -> Option<&Arc<Song>> {
         if automatic && self.repeat == RepeatMode::One {
             return self.current();
         }
@@ -81,7 +86,7 @@ impl Queue {
             .and_then(|index| self.tracks.get(*index))
     }
 
-    pub fn next(&mut self, automatic: bool) -> Option<Song> {
+    pub fn next(&mut self, automatic: bool) -> Option<Arc<Song>> {
         if self.is_empty() {
             return None;
         }
@@ -99,7 +104,7 @@ impl Queue {
         self.current().cloned()
     }
 
-    pub fn previous(&mut self) -> Option<Song> {
+    pub fn previous(&mut self) -> Option<Arc<Song>> {
         if self.is_empty() {
             return None;
         }
@@ -139,9 +144,9 @@ impl Queue {
         }
     }
 
-    pub fn append(&mut self, song: Song) {
+    pub fn append(&mut self, song: impl Into<Arc<Song>>) {
         self.order.push(self.tracks.len());
-        self.tracks.push(song);
+        self.tracks.push(song.into());
     }
 
     pub fn remove(&mut self, index: usize) -> bool {
@@ -165,12 +170,12 @@ impl Queue {
         current_removed
     }
 
-    pub fn play_next(&mut self, song: Song) {
+    pub fn play_next(&mut self, song: impl Into<Arc<Song>>) {
         let source = self
             .cursor
             .map(|i| self.order[i] + 1)
             .unwrap_or(self.tracks.len());
-        self.tracks.insert(source, song);
+        self.tracks.insert(source, song.into());
         for item in &mut self.order {
             if *item >= source {
                 *item += 1;
@@ -226,14 +231,14 @@ impl Queue {
         }
     }
 
-    pub fn restore(&mut self, saved: &QueueState, songs: &[Song]) -> f64 {
+    pub fn restore(&mut self, saved: &QueueState, songs: &[Arc<Song>]) -> f64 {
         let by_id: std::collections::HashMap<_, _> = songs.iter().map(|s| (s.id, s)).collect();
         let mut remap = vec![None; saved.song_ids.len()];
         self.tracks.clear();
         for (index, id) in saved.song_ids.iter().enumerate() {
             if let Some(song) = by_id.get(id) {
                 remap[index] = Some(self.tracks.len());
-                self.tracks.push((**song).clone());
+                self.tracks.push(Arc::clone(song));
             }
         }
         let mut valid = saved.order.clone();
@@ -258,17 +263,14 @@ impl Queue {
         }
     }
 
-    pub fn reconcile(&mut self, songs: &[Song]) -> bool {
+    pub fn reconcile(&mut self, songs: &[Arc<Song>]) -> bool {
         let by_id: std::collections::HashMap<_, _> = songs.iter().map(|s| (s.id, s)).collect();
         let mut remap = vec![None; self.tracks.len()];
         let mut next_tracks = Vec::with_capacity(self.tracks.len());
-        for (old_index, mut song) in self.tracks.drain(..).enumerate() {
+        for (old_index, song) in self.tracks.drain(..).enumerate() {
             if let Some(updated) = by_id.get(&song.id) {
-                if song != **updated {
-                    song = (*updated).clone();
-                }
                 remap[old_index] = Some(next_tracks.len());
-                next_tracks.push(song);
+                next_tracks.push(Arc::clone(updated));
             }
         }
         let mut current_removed = false;

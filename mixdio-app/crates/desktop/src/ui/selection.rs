@@ -4,7 +4,7 @@
 //! Song selection is scoped to a page; actions keep its visible order.
 use super::*;
 impl MusicApp {
-    fn selected_tracks(&self) -> Vec<Song> {
+    fn selected_tracks(&self) -> Vec<Arc<Song>> {
         let mut seen = std::collections::HashSet::new();
         self.rows
             .iter()
@@ -12,7 +12,7 @@ impl MusicApp {
                 Row::Song { song, .. }
                     if self.selected_songs.contains(&song.id) && seen.insert(song.id) =>
                 {
-                    Some((**song).clone())
+                    Some(Arc::clone(song))
                 }
                 _ => None,
             })
@@ -88,7 +88,7 @@ impl MusicApp {
                             this.queue.append(song.clone());
                         }
                         this.persist_queue();
-                        this.rebuild();
+                        this.queue_changed();
                         cx.notify();
                     })),
             )

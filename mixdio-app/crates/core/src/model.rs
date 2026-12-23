@@ -2,7 +2,10 @@
 // Copyright (C) 2025-2026 Tremors and contributors
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -171,25 +174,33 @@ impl Song {
     }
 
     pub fn matches(&self, query: &str) -> bool {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return true;
-        }
-        let text = format!(
-            "{} {} {} {} {} {} {}",
-            self.title,
-            self.artist,
-            self.album_artist,
-            self.album,
-            self.genre,
-            self.details.composer,
-            self.details.format,
-        )
-        .to_lowercase();
-        trimmed
-            .to_lowercase()
-            .split_whitespace()
-            .all(|word| text.contains(word))
+        self.matches_words(&crate::text::Words::new(query))
+    }
+
+    /// Match words prepared once for a whole library pass.
+    pub fn matches_words(&self, words: &crate::text::Words) -> bool {
+        words.is_empty()
+            || words.matches(&[
+                &self.title,
+                &self.artist,
+                &self.album_artist,
+                &self.album,
+                &self.genre,
+                &self.details.composer,
+                &self.details.format,
+            ])
+    }
+
+    /// Whether this track is credited to an artist, directly or through its album.
+    pub fn has_artist(&self, artist: &str) -> bool {
+        let lower = artist.to_lowercase();
+        (artist == "Unknown Artist"
+            || crate::text::contains_lowercase(&self.artist, &lower)
+            || crate::text::contains_lowercase(&self.album_artist, &lower))
+            && self
+                .split_artists()
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(artist))
     }
 }
 
@@ -206,14 +217,34 @@ pub struct Playlist {
     pub entries: Vec<PlaylistEntry>,
 }
 
+/// Library state handed to the interface. Songs are shared, so an update that touches one track
+/// costs one new allocation instead of a copy of the library.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    pub songs: Vec<Song>,
+    pub songs: Vec<Arc<Song>>,
     pub roots: Vec<PathBuf>,
     pub playlists: Vec<Playlist>,
     pub preferences: crate::settings::Preferences,
     pub session: crate::queue::QueueState,
     pub artwork: std::collections::BTreeMap<String, PathBuf>,
+    /// Counts and shelves derived from the fields above. Filled in by the library worker.
+    pub overview: crate::browsing::Overview,
+}
+
+impl Snapshot {
+    /// Whether browsing this snapshot shows the same music as another one. Songs are compared by
+    /// identity because the library worker reuses the allocation of every unchanged track.
+    pub fn same_library(&self, other: &Self) -> bool {
+        self.songs.len() == other.songs.len()
+            && self
+                .songs
+                .iter()
+                .zip(&other.songs)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.playlists == other.playlists
+            && self.roots == other.roots
+            && self.artwork == other.artwork
+    }
 }
 
 pub fn now() -> i64 {

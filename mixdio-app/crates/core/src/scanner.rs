@@ -8,10 +8,16 @@ use lofty::{
     tag::Accessor,
 };
 use std::{
+    borrow::Borrow,
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 use walkdir::WalkDir;
 
@@ -22,6 +28,8 @@ pub const EXTENSIONS: &[&str] = &[
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanProgress {
+    /// Audio files in the folder being scanned.
+    pub total: usize,
     pub discovered: usize,
     pub imported: usize,
     pub skipped: usize,
@@ -48,14 +56,14 @@ pub fn scan(
     cancel: &AtomicBool,
     progress: impl FnMut(ScanProgress),
 ) -> Result<ScanResult> {
-    scan_cached(root, covers, cancel, &[], progress)
+    scan_cached::<Song>(root, covers, cancel, &[], progress)
 }
 
-pub fn scan_cached(
+pub fn scan_cached<S: Borrow<Song>>(
     root: &Path,
     covers: &Path,
     cancel: &AtomicBool,
-    existing: &[Song],
+    existing: &[S],
     progress: impl FnMut(ScanProgress),
 ) -> Result<ScanResult> {
     scan_cached_filtered(
@@ -68,15 +76,64 @@ pub fn scan_cached(
     )
 }
 
-pub fn scan_cached_filtered(
+pub fn scan_cached_filtered<S: Borrow<Song>>(
     root: &Path,
     covers: &Path,
     cancel: &AtomicBool,
-    existing: &[Song],
+    existing: &[S],
+    preferences: &crate::settings::Preferences,
+    progress: impl FnMut(ScanProgress),
+) -> Result<ScanResult> {
+    let mut songs = Vec::new();
+    let mut result = scan_batched(
+        root,
+        covers,
+        cancel,
+        existing,
+        preferences,
+        progress,
+        |batch| {
+            songs.extend(batch);
+            Ok(())
+        },
+    )?;
+    result.songs = songs;
+    Ok(result)
+}
+
+/// Tracks handed over together, so a cancelled scan keeps what it has read.
+const BATCH_TRACKS: usize = 200;
+const BATCH_INTERVAL: Duration = Duration::from_secs(2);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Leave a core for the interface and playback, and avoid flooding slow disks with requests.
+fn reader_count(files: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cores.saturating_sub(1).clamp(1, 6).min(files.max(1))
+}
+
+/// Malformed files can hit bugs in format libraries. Report them like any other unreadable file.
+fn read_song_safely(path: &Path, covers: &Path) -> Result<Song> {
+    std::panic::catch_unwind(|| read_song(path, covers))
+        .unwrap_or_else(|_| bail!("Could not read this file"))
+}
+
+/// Scan one root and hand new or changed tracks to `save` in batches. The returned result holds no
+/// songs. Unchanged files are skipped without reading their tags, and the rest are read in parallel.
+pub fn scan_batched<S: Borrow<Song>>(
+    root: &Path,
+    covers: &Path,
+    cancel: &AtomicBool,
+    existing: &[S],
     preferences: &crate::settings::Preferences,
     mut progress: impl FnMut(ScanProgress),
+    mut save: impl FnMut(Vec<Song>) -> Result<()>,
 ) -> Result<ScanResult> {
-    let existing: HashMap<_, _> = existing.iter().map(|s| (s.path.as_path(), s)).collect();
+    let existing: HashMap<_, _> = existing
+        .iter()
+        .map(|s| s.borrow())
+        .map(|s: &Song| (s.path.as_path(), s))
+        .collect();
     if !root.is_dir() {
         bail!("Music folder is unavailable: {}", root.display());
     }
@@ -91,15 +148,18 @@ pub fn scan_cached_filtered(
         can_prune: true,
         cancelled: false,
     };
+    let filter = preferences.filter();
     let mut status = ScanProgress::default();
     let mut dir_art_cache: HashMap<PathBuf, u64> = HashMap::new();
     let mut regular_files = Vec::new();
     let mut cue_files = Vec::new();
+    let mut batch = Vec::new();
+    let mut last_progress = Instant::now();
 
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|entry| !preferences.is_path_excluded(entry.path()))
+        .filter_entry(|entry| !filter.excludes(entry.path()))
     {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
@@ -130,6 +190,7 @@ pub fn scan_cached_filtered(
         }
     }
 
+    status.total = regular_files.len();
     // Parse CUE sheets first so single-file monolithic backing albums are represented by their CUE tracks.
     let mut cue_backed_files: HashSet<PathBuf> = HashSet::new();
     for cue_path in cue_files {
@@ -143,7 +204,8 @@ pub fn scan_cached_filtered(
                     let canon = dunce::canonicalize(&backing).unwrap_or(backing);
                     cue_backed_files.insert(canon);
                 }
-                status.discovered += tracks.len() + skipped_count;
+                status.total += tracks.len();
+                status.discovered += tracks.len();
                 status.skipped += skipped_count;
                 for song in tracks {
                     result.seen.insert(song.path.clone());
@@ -154,7 +216,7 @@ pub fn scan_cached_filtered(
                                 .get(song.path.as_path())
                                 .map_or(0, |e| e.details.modified_ns)
                     {
-                        result.songs.push(song);
+                        batch.push(song);
                         status.imported += 1;
                     }
                 }
@@ -169,23 +231,20 @@ pub fn scan_cached_filtered(
         }
     }
 
+    let mut changed = Vec::new();
     for path in regular_files {
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             break;
         }
-        let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if cue_backed_files.contains(&canon) {
-            continue;
+        if !cue_backed_files.is_empty() {
+            let canon = dunce::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if cue_backed_files.contains(&canon) {
+                status.total -= 1;
+                continue;
+            }
         }
         result.seen.insert(path.clone());
-        status.discovered += 1;
-        status.current = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let (size, modified, sidecar) = fingerprint(&path);
         let art_stamp = path
             .parent()
             .map(|dir| {
@@ -194,38 +253,96 @@ pub fn scan_cached_filtered(
                     .or_insert_with(|| folder_art_stamp_in(dir))
             })
             .unwrap_or(0);
-        if existing.get(path.as_path()).is_some_and(|s| {
+        let unchanged = existing.get(path.as_path()).is_some_and(|s| {
+            let (size, modified, sidecar) = fingerprint(&path);
             s.details.file_size == size
                 && modified > 0
                 && s.details.modified_ns == modified
                 && s.details.sidecar_modified_ns == sidecar
                 && s.details.folder_art_stamp == art_stamp
                 && s.cover.as_ref().is_none_or(|p| is_valid_cached_cover(p))
-        }) {
-            status.skipped += 1;
-            if status.discovered % 20 == 0 {
-                progress(status.clone());
-            }
+        });
+        if !unchanged {
+            changed.push(path);
             continue;
         }
-        match read_song(&path, covers) {
-            Ok(song) => {
-                result.songs.push(song);
-                status.imported += 1;
+        status.discovered += 1;
+        status.skipped += 1;
+        if last_progress.elapsed() >= PROGRESS_INTERVAL {
+            status.current = file_label(&path);
+            progress(status.clone());
+            last_progress = Instant::now();
+        }
+    }
+
+    if !result.cancelled && !changed.is_empty() {
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let readers = reader_count(changed.len());
+        let (tx, rx) = mpsc::sync_channel(readers * 4);
+        let mut read = 0;
+        let mut last_batch = Instant::now();
+        std::thread::scope(|scope| -> Result<()> {
+            for _ in 0..readers {
+                let tx = tx.clone();
+                let (next, stop, changed) = (&next, &stop, &changed);
+                scope.spawn(move || {
+                    while !cancel.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                        let Some(path) = changed.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                            break;
+                        };
+                        if tx.send((path, read_song_safely(path, covers))).is_err() {
+                            break;
+                        }
+                    }
+                });
             }
-            Err(e) => {
-                status.skipped += 1;
-                if result.warnings.len() < 20 {
-                    result.warnings.push(format!("{}: {e:#}", path.display()));
+            drop(tx);
+            // Dropping the receiver on an early return releases readers blocked on a full channel.
+            for (path, song) in rx {
+                read += 1;
+                status.discovered += 1;
+                match song {
+                    Ok(song) => {
+                        batch.push(song);
+                        status.imported += 1;
+                    }
+                    Err(e) => {
+                        status.skipped += 1;
+                        if result.warnings.len() < 20 {
+                            result.warnings.push(format!("{}: {e:#}", path.display()));
+                        }
+                    }
+                }
+                if last_progress.elapsed() >= PROGRESS_INTERVAL {
+                    status.current = file_label(path);
+                    progress(status.clone());
+                    last_progress = Instant::now();
+                }
+                if batch.len() >= BATCH_TRACKS || last_batch.elapsed() >= BATCH_INTERVAL {
+                    if let Err(e) = save(std::mem::take(&mut batch)) {
+                        stop.store(true, Ordering::Relaxed);
+                        return Err(e);
+                    }
+                    last_batch = Instant::now();
                 }
             }
-        }
-        if status.discovered % 20 == 0 {
-            progress(status.clone());
-        }
+            Ok(())
+        })?;
+        result.cancelled = read < changed.len();
+    }
+    if !batch.is_empty() {
+        save(batch)?;
     }
     progress(status);
     Ok(result)
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn read_cue_songs(
@@ -712,7 +829,14 @@ pub(crate) fn cache_cover(bytes: &[u8], covers: &Path) -> Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hash);
-    let target = covers.join(format!("{:016x}.png", hash.finish()));
+    let hash = hash.finish();
+    let target = covers.join(format!("{hash:016x}.png"));
+    // Album tracks usually embed the same picture. While one reader prepares it, others wait for
+    // the result instead of repeating the work.
+    static PREPARING: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
+    let _preparing = PREPARING[(hash % 16) as usize]
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !is_valid_cached_cover(&target) {
         std::fs::create_dir_all(covers)?;
         let mut reader =
@@ -758,12 +882,12 @@ pub fn fingerprint(path: &Path) -> (u64, u64, u64) {
     (size, modified, sidecar)
 }
 
-pub fn cleanup_covers(covers: &Path, songs: &[Song]) -> Result<usize> {
+pub fn cleanup_covers<S: Borrow<Song>>(covers: &Path, songs: &[S]) -> Result<usize> {
     // Match by filename inside the covers directory so relative/symlinked MIXDIO_DATA_DIR
     // path form changes never purge referenced cache files.
     let used_names: HashSet<_> = songs
         .iter()
-        .filter_map(|s| s.cover.as_ref())
+        .filter_map(|s| s.borrow().cover.as_ref())
         .filter_map(|p| p.file_name())
         .map(|n| n.to_os_string())
         .collect();
@@ -876,6 +1000,37 @@ fn folder_art_stamp_in(parent: &Path) -> u64 {
 
 fn folder_art_stamp(path: &Path) -> u64 {
     path.parent().map_or(0, folder_art_stamp_in)
+}
+
+/// Decoded artwork ready for display, with pixels in BGRA order.
+pub struct CoverPixels {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Decode a cached cover no larger than `edge` pixels per side.
+pub fn load_cover_bgra(path: &Path, edge: u32) -> Result<CoverPixels> {
+    let image = image::ImageReader::open(path)?
+        .with_guessed_format()?
+        .decode()
+        .with_context(|| format!("Cannot decode {}", path.display()))?;
+    let image = if image.width() > edge || image.height() > edge {
+        image.thumbnail(edge, edge)
+    } else {
+        image
+    };
+    let image = image.into_rgba8();
+    let (width, height) = image.dimensions();
+    let mut pixels = image.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(CoverPixels {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// Extract a harmonious dominant accent color `(h, s, l)` (all in `0.0..=1.0`) from album artwork.

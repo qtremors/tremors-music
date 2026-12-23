@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -251,8 +252,13 @@ impl Library {
 
     pub fn snapshot(&self) -> Result<Snapshot> {
         let mut snapshot = self.full_snapshot()?;
-        snapshot.songs.retain(|s| snapshot.preferences.includes(s));
+        let filter = snapshot.preferences.filter();
+        snapshot.songs.retain(|s| filter.includes(s));
         Ok(snapshot)
+    }
+
+    pub fn preferences(&self) -> Result<Preferences> {
+        read_json_setting(&self.connection, "preferences")
     }
 
     pub fn get_song(&self, id: i64) -> Result<Option<Song>> {
@@ -267,13 +273,21 @@ impl Library {
     }
 
     pub fn full_snapshot(&self) -> Result<Snapshot> {
-        let songs = self
+        self.snapshot_with(self.songs()?)
+    }
+
+    fn songs(&self) -> Result<Vec<Arc<Song>>> {
+        Ok(self
             .connection
             .prepare(&format!(
                 "SELECT {SONG_COLUMNS} FROM songs ORDER BY title COLLATE NOCASE,artist COLLATE NOCASE,id"
             ))?
-            .query_map([], song_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map([], |row| song_from_row(row).map(Arc::new))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Read everything except songs, which the caller already holds.
+    pub(crate) fn snapshot_with(&self, songs: Vec<Arc<Song>>) -> Result<Snapshot> {
         let roots = self
             .connection
             .prepare("SELECT path FROM roots ORDER BY path")?
@@ -318,8 +332,11 @@ impl Library {
                 pl.entries = entries;
             }
         }
-        let preferences: Preferences = read_json_setting(&self.connection, "preferences")?;
-        let session: QueueState = read_json_setting(&self.connection, "session")?;
+        let preferences = self.preferences()?;
+        let mut session: QueueState = read_json_setting(&self.connection, "session")?;
+        if let Some(position) = read_json_setting(&self.connection, "session_position")? {
+            session.position = position;
+        }
         Ok(Snapshot {
             artwork: self
                 .connection
@@ -333,6 +350,7 @@ impl Library {
             playlists,
             preferences,
             session,
+            overview: Default::default(),
         })
     }
 
@@ -551,9 +569,22 @@ impl Library {
     }
 
     pub fn save_session(&mut self, session: &QueueState) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        write_session(&tx, session)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remember how far the current track has played without rewriting the whole queue.
+    pub fn save_position(&mut self, position: f64) -> Result<()> {
+        let position = if position.is_finite() {
+            position.max(0.)
+        } else {
+            0.
+        };
         self.connection.execute(
-            "INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(session)?],
+            "INSERT INTO settings(key,value) VALUES('session_position',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [serde_json::to_string(&position)?],
         )?;
         Ok(())
     }
@@ -562,10 +593,7 @@ impl Library {
     pub fn save_shutdown_state(&mut self, session: &QueueState, prefs: &Preferences) -> Result<()> {
         let sanitized = prefs.clone().sanitized();
         let tx = self.connection.transaction()?;
-        tx.execute(
-            "INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(session)?],
-        )?;
+        write_session(&tx, session)?;
         tx.execute(
             "INSERT INTO settings(key,value) VALUES('preferences',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [serde_json::to_string(&sanitized)?],
@@ -576,7 +604,7 @@ impl Library {
 
     pub fn reset(&mut self, remove_folders: bool) -> Result<()> {
         let tx = self.connection.transaction()?;
-        tx.execute_batch("DELETE FROM playlist_entries; DELETE FROM playlists; DELETE FROM artwork_overrides; DELETE FROM songs; DELETE FROM settings WHERE key='session';")?;
+        tx.execute_batch("DELETE FROM playlist_entries; DELETE FROM playlists; DELETE FROM artwork_overrides; DELETE FROM songs; DELETE FROM settings WHERE key IN ('session','session_position');")?;
         if remove_folders {
             tx.execute("DELETE FROM roots", [])?;
         }
@@ -727,6 +755,16 @@ impl Library {
         }
         Ok(())
     }
+}
+
+/// Save the queue and drop any newer standalone position, which it now includes.
+fn write_session(connection: &Connection, session: &QueueState) -> Result<()> {
+    connection.execute(
+        "INSERT INTO settings(key,value) VALUES('session',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [serde_json::to_string(session)?],
+    )?;
+    connection.execute("DELETE FROM settings WHERE key='session_position'", [])?;
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<&str> {

@@ -16,7 +16,7 @@ impl MusicApp {
         self.queue.set_shuffle(shuffle);
         self.persist_modes();
         self.load_current();
-        self.rebuild();
+        self.queue_changed();
         cx.notify();
     }
 
@@ -89,28 +89,10 @@ impl MusicApp {
             _ => None,
         };
 
-        // Snapshot track summaries before mutably borrowing `self` for artwork palette extraction.
-        let (count, total, album_ids, first_song_meta, first_song_cover) = {
-            let songs: Vec<_> = self
-                .rows
-                .iter()
-                .filter_map(|row| {
-                    if let Row::Song { song, .. } = row {
-                        Some(song)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            let count = songs.len();
-            let total: f64 = songs.iter().map(|song| song.duration).sum();
-            let album_ids: Vec<i64> = songs.iter().map(|s| s.id).collect();
-            let first_meta = songs
-                .first()
-                .map(|s| (s.genre.clone(), s.year, s.format_badge()));
-            let first_cover = songs.iter().find_map(|song| song.cover.clone());
-            (count, total, album_ids, first_meta, first_cover)
-        };
+        let count = self.row_summary.count;
+        let total = self.row_summary.duration;
+        let first_song_meta = self.row_summary.first.clone();
+        let first_song_cover = self.row_summary.cover.clone();
 
         let cover = artwork_key
             .as_ref()
@@ -123,9 +105,9 @@ impl MusicApp {
         );
 
         let ambient_tint = if detail {
-            self.artwork_tint(cover.as_ref())
+            self.artwork_tint(cover.as_ref(), cx)
         } else if self.page == Page::Home {
-            self.active_artwork_tint()
+            self.active_artwork_tint(cx)
         } else {
             None
         };
@@ -133,19 +115,8 @@ impl MusicApp {
         let track_count = count_label(count, "track");
         let description = match &self.page {
             Page::Home => {
-                let albums_count = self
-                    .snapshot
-                    .songs
-                    .iter()
-                    .map(|s| (&s.album, &s.album_artist))
-                    .collect::<std::collections::HashSet<_>>()
-                    .len();
-                let lossless = self
-                    .snapshot
-                    .songs
-                    .iter()
-                    .filter(|s| s.is_lossless())
-                    .count();
+                let overview = &self.snapshot.overview;
+                let (albums_count, lossless) = (overview.albums, overview.lossless);
                 if self.snapshot.songs.is_empty() {
                     "Offline studio library".to_owned()
                 } else {
@@ -256,7 +227,6 @@ impl MusicApp {
 
         // Album-level audiophile actions: Batch edit album tags & Scan album ReplayGain.
         if matches!(self.page, Page::Album(..)) && count > 0 {
-            let rg_ids = album_ids.clone();
             actions = actions
                 .child(
                     Button::new("album-batch-edit")
@@ -265,7 +235,8 @@ impl MusicApp {
                         .rounded_full()
                         .label("Edit album tags")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.navigate(Page::BatchMetadata(album_ids.clone()), window, cx);
+                            let ids = this.visible_songs().iter().map(|s| s.id).collect();
+                            this.navigate(Page::BatchMetadata(ids), window, cx);
                         })),
                 )
                 .child(
@@ -279,7 +250,7 @@ impl MusicApp {
                             this.library.cancel.store(false, Ordering::Relaxed);
                             this.status = "Analyzing album ReplayGain (EBU R128)…".into();
                             this.send_library(LibraryCommand::ScanReplayGain {
-                                song_ids: rg_ids.clone(),
+                                song_ids: this.visible_songs().iter().map(|s| s.id).collect(),
                                 album_mode: true,
                             });
                             cx.notify();
@@ -341,7 +312,7 @@ impl MusicApp {
                                 move |_, _, cx| {
                                     let _ = view.update(cx, |this, cx| {
                                         this.preferences.sort = sort;
-                                        this.persist_modes();
+                                        this.save_preferences_soon();
                                         this.rebuild();
                                         cx.notify();
                                     });
@@ -353,7 +324,59 @@ impl MusicApp {
                             PopupMenuItem::new("Reverse order").on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     this.preferences.descending = !this.preferences.descending;
-                                    this.persist_modes();
+                                    this.save_preferences_soon();
+                                    this.rebuild();
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                    }),
+            );
+        }
+
+        if self.page == Page::Albums && !self.rows.is_empty() {
+            let view = cx.entity().downgrade();
+            actions = actions.child(div().flex_1()).child(
+                Button::new("album-sort")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .label(format!(
+                        "{} {}",
+                        self.preferences.album_sort.label(),
+                        if self.preferences.albums_descending {
+                            "↓"
+                        } else {
+                            "↑"
+                        }
+                    ))
+                    .accessibility_label("Sort albums")
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for sort in AlbumSort::ALL {
+                            let view = view.clone();
+                            menu = menu.item(PopupMenuItem::new(sort.label()).on_click(
+                                move |_, _, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        // Newest first is what a date sort is usually for.
+                                        if this.preferences.album_sort != sort {
+                                            this.preferences.albums_descending =
+                                                matches!(sort, AlbumSort::Year | AlbumSort::Added);
+                                        }
+                                        this.preferences.album_sort = sort;
+                                        this.save_preferences_soon();
+                                        this.rebuild();
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new("Reverse order").on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.preferences.albums_descending =
+                                        !this.preferences.albums_descending;
+                                    this.save_preferences_soon();
                                     this.rebuild();
                                     cx.notify();
                                 });
@@ -404,7 +427,7 @@ impl MusicApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.queue.clear();
                         this.stop();
-                        this.rebuild();
+                        this.queue_changed();
                         cx.notify();
                     })),
             );
@@ -534,7 +557,7 @@ impl MusicApp {
                         if !songs.is_empty() {
                             this.queue.replace(songs, 0);
                             this.load_current();
-                            this.rebuild();
+                            this.queue_changed();
                             cx.notify();
                         }
                     })),
@@ -656,7 +679,8 @@ impl MusicApp {
                 count > 0
                     || matches!(
                         self.page,
-                        Page::Playlists
+                        Page::Albums
+                            | Page::Playlists
                             | Page::Playlist(_)
                             | Page::SmartPlaylist(_)
                             | Page::Artist(_)
@@ -675,6 +699,7 @@ impl MusicApp {
                         .flex_shrink_0()
                         .child(collection_artwork(
                             cover,
+                            172.,
                             matches!(self.page, Page::Artist(_)),
                             cx,
                         )),

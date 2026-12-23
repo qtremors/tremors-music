@@ -9,6 +9,7 @@ use crate::{
     queue::QueueState,
     scanner::{self, ScanProgress},
     settings::{AppPaths, Preferences, path_starts_with},
+    snapshot::{self, Change},
 };
 use anyhow::Result;
 use notify::{RecursiveMode, Watcher};
@@ -52,6 +53,8 @@ pub enum LibraryCommand {
     ImportPlaylist(PathBuf),
     ExportPlaylist(i64, PathBuf, bool),
     Session(QueueState),
+    /// Remember the playback position without rewriting the queue.
+    Position(f64),
     ReplaceFolder(PathBuf, PathBuf),
     Reset(bool),
     CleanArtwork,
@@ -195,10 +198,16 @@ fn is_relevant_watch_path(path: &Path, excluded: &[PathBuf]) -> bool {
     false
 }
 
-fn send_snapshot(library: &Library, tx: &Sender<LibraryEvent>) -> Result<()> {
-    match library.snapshot() {
+fn send_snapshot(
+    library: &Library,
+    current: &mut Arc<Snapshot>,
+    change: &Change,
+    tx: &Sender<LibraryEvent>,
+) -> Result<()> {
+    match snapshot::refresh(library, current, change) {
         Ok(snapshot) => {
-            tx.send(LibraryEvent::Snapshot(Arc::new(snapshot)))?;
+            *current = Arc::new(snapshot);
+            tx.send(LibraryEvent::Snapshot(Arc::clone(current)))?;
         }
         Err(e) => {
             tx.send(LibraryEvent::Error(format!(
@@ -222,7 +231,8 @@ fn worker(
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut library = Library::open(&paths.database)?;
-    tx.send(LibraryEvent::Snapshot(Arc::new(library.snapshot()?)))?;
+    let mut current = Arc::new(snapshot::load(&library)?);
+    tx.send(LibraryEvent::Snapshot(Arc::clone(&current)))?;
     let epoch = Instant::now();
     let elapsed_ms = move || epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
@@ -419,11 +429,16 @@ fn worker(
                 continue;
             }
             config_dirty = true;
-            send_snapshot(&library, tx)?;
+            send_snapshot(&library, &mut current, &Change::Everything, tx)?;
             command = LibraryCommand::Scan;
         }
-        if let LibraryCommand::Session(state) = &command {
-            if let Err(e) = library.save_session(state) {
+        let saved_state = match &command {
+            LibraryCommand::Session(state) => Some(library.save_session(state)),
+            LibraryCommand::Position(position) => Some(library.save_position(*position)),
+            _ => None,
+        };
+        if let Some(result) = saved_state {
+            if let Err(e) = result {
                 tx.send(LibraryEvent::Error(format!(
                     "Cannot save playback state: {e:#}"
                 )))?;
@@ -442,7 +457,7 @@ fn worker(
                     }
                     tx.send(outcome.event)?;
                     if outcome.mutates_library {
-                        send_snapshot(&library, tx)?;
+                        send_snapshot(&library, &mut current, &Change::Everything, tx)?;
                     }
                 }
                 Err(error) => {
@@ -472,6 +487,19 @@ fn worker(
                 | LibraryCommand::Preferences(_)
                 | LibraryCommand::Reset(_)
         );
+        let change = match &command {
+            LibraryCommand::Played(id) | LibraryCommand::Favorite(id) => Change::Songs(vec![*id]),
+            LibraryCommand::SetFavorites(ids, _) => Change::Songs(ids.clone()),
+            LibraryCommand::Preferences(_) => Change::Preferences,
+            LibraryCommand::CreatePlaylist(_)
+            | LibraryCommand::RenamePlaylist(..)
+            | LibraryCommand::DeletePlaylist(_)
+            | LibraryCommand::AddToPlaylist(..)
+            | LibraryCommand::AddManyToPlaylist(..)
+            | LibraryCommand::RemoveEntry(_)
+            | LibraryCommand::MoveEntry(..) => Change::Curation,
+            _ => Change::Everything,
+        };
         let result = (|| -> Result<()> {
             match command {
                 LibraryCommand::Shutdown { .. }
@@ -492,7 +520,7 @@ fn worker(
                     album_mode,
                 } => {
                     let snapshot = library.full_snapshot()?;
-                    let targets: Vec<crate::model::Song> = if song_ids.is_empty() {
+                    let targets: Vec<Arc<crate::model::Song>> = if song_ids.is_empty() {
                         snapshot
                             .songs
                             .into_iter()
@@ -602,6 +630,7 @@ fn worker(
                 }
                 LibraryCommand::Refresh => {}
                 LibraryCommand::Session(_)
+                | LibraryCommand::Position(_)
                 | LibraryCommand::AddFolderAndScan(_)
                 | LibraryCommand::RelocateAndScan(_, _) => unreachable!(),
                 LibraryCommand::ReplaceFolder(old, new) => library.replace_root(&old, &new)?,
@@ -609,9 +638,11 @@ fn worker(
                 LibraryCommand::CleanArtwork => {
                     let snapshot = library.full_snapshot()?;
                     let mut songs = snapshot.songs;
-                    songs.extend(snapshot.artwork.values().map(|cover| crate::model::Song {
-                        cover: Some(cover.clone()),
-                        ..Default::default()
+                    songs.extend(snapshot.artwork.values().map(|cover| {
+                        Arc::new(crate::model::Song {
+                            cover: Some(cover.clone()),
+                            ..Default::default()
+                        })
                     }));
                     scanner::cleanup_covers(&paths.covers, &songs)?;
                 }
@@ -645,12 +676,14 @@ fn worker(
                     let mut warnings = Vec::new();
                     let mut cancelled = false;
                     let mut existing_songs = snapshot.songs;
+                    let mut next_preview = Instant::now() + Duration::from_secs(2);
                     for root in roots {
                         if cancel.load(Ordering::Relaxed) {
                             cancelled = true;
                             break;
                         }
-                        match scanner::scan_cached_filtered(
+                        let mut read = Vec::new();
+                        let scan = scanner::scan_batched(
                             &root,
                             &paths.covers,
                             cancel,
@@ -659,31 +692,38 @@ fn worker(
                             |p| {
                                 let _ = tx.send(LibraryEvent::ScanProgress(p));
                             },
-                        ) {
+                            |batch| {
+                                library.apply_scan(&root, &batch, &Default::default(), false)?;
+                                read.extend(batch.into_iter().map(Arc::new));
+                                // Show music as it arrives, spending little of the scan on it.
+                                if Instant::now() >= next_preview {
+                                    let started = Instant::now();
+                                    send_snapshot(&library, &mut current, &Change::Everything, tx)?;
+                                    let pause =
+                                        (started.elapsed() * 20).max(Duration::from_secs(2));
+                                    next_preview = Instant::now() + pause;
+                                }
+                                Ok(())
+                            },
+                        );
+                        imported += read.len();
+                        // Keep cached songs fresh across overlapping roots.
+                        existing_songs.extend(read);
+                        match scan {
                             Ok(scan) => {
                                 warnings.extend(scan.warnings);
                                 if scan.cancelled {
                                     cancelled = true;
                                     break;
                                 }
-                                imported += scan.songs.len();
-                                library.apply_scan(
-                                    &root,
-                                    &scan.songs,
-                                    &scan.seen,
-                                    scan.can_prune,
-                                )?;
-                                // Keep cached songs fresh across overlapping roots.
-                                if !scan.songs.is_empty() {
-                                    existing_songs.extend(scan.songs);
-                                }
+                                library.apply_scan(&root, &[], &scan.seen, scan.can_prune)?;
                             }
                             Err(e) => warnings.push(format!("{}: {e:#}", root.display())),
                         }
                     }
                     tx.send(LibraryEvent::ScanFinished {
                         message: if cancelled {
-                            "Scan cancelled. Completed folders were saved.".into()
+                            "Scan cancelled. Tracks read so far were saved.".into()
                         } else {
                             format!(
                                 "Scan complete: {imported} tracks read, {} warnings",
@@ -702,7 +742,7 @@ fn worker(
         if let Err(e) = result {
             tx.send(LibraryEvent::Error(format!("{e:#}")))?;
         }
-        send_snapshot(&library, tx)?;
+        send_snapshot(&library, &mut current, &change, tx)?;
     }
     Ok(())
 }

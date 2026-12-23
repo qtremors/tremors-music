@@ -13,6 +13,8 @@ pub mod scanner;
 pub mod service;
 pub mod settings;
 pub mod smart;
+pub mod snapshot;
+pub mod text;
 
 mod file_io;
 pub mod metadata;

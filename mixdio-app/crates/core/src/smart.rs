@@ -59,16 +59,69 @@ pub fn all_smart_playlists(custom: &[SmartPlaylist]) -> Vec<SmartPlaylist> {
 /// - `rate>=96000`, `rate>48000`, `rate<=44100`, `bits>=24`, `year>=2020`, `played>=3`
 /// - Bare text words match title, artist, album, genre, composer, or format.
 pub fn matches_query(song: &Song, query: &str) -> bool {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return true;
+    Query::parse(query).matches(song)
+}
+
+/// A query parsed once and evaluated against many songs.
+#[derive(Clone, Debug, Default)]
+pub struct Query(Vec<Token>);
+
+#[derive(Clone, Debug)]
+enum Token {
+    Number {
+        field: NumberField,
+        op: &'static str,
+        value: u32,
+    },
+    Flag(Flag, bool),
+    Text(TextField, String),
+    Words(crate::text::Words),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NumberField {
+    Rate,
+    Bits,
+    Bitrate,
+    Year,
+    Plays,
+    Duration,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Flag {
+    Lossless,
+    HiRes,
+    Dsd,
+    Cue,
+    Favorite,
+    Unplayed,
+    ReplayGain,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TextField {
+    Format,
+    Artist,
+    Album,
+    Genre,
+    Composer,
+    Title,
+}
+
+impl Query {
+    pub fn parse(query: &str) -> Self {
+        Self(
+            split_tokens(query)
+                .iter()
+                .map(|t| Token::parse(t))
+                .collect(),
+        )
     }
-    for token in split_tokens(trimmed) {
-        if !matches_token(song, &token) {
-            return false;
-        }
+
+    pub fn matches(&self, song: &Song) -> bool {
+        self.0.iter().all(|token| token.matches(song))
     }
-    true
 }
 
 fn split_tokens(input: &str) -> Vec<String> {
@@ -98,12 +151,12 @@ fn cmp_num(actual: u32, op: &str, target: u32) -> bool {
         "<=" => actual <= target,
         ">" => actual > target,
         "<" => actual < target,
-        "=" | "==" | ":" => actual == target,
+        "=" | "==" => actual == target,
         _ => false,
     }
 }
 
-fn parse_numeric_filter(token: &str) -> Option<(&str, &str, u32)> {
+fn parse_numeric_filter(token: &str) -> Option<(&str, &'static str, u32)> {
     for op in [">=", "<=", "==", ">", "<", "="] {
         if let Some((field, val)) = token.split_once(op)
             && let Ok(num) = val.trim().parse::<u32>()
@@ -114,64 +167,92 @@ fn parse_numeric_filter(token: &str) -> Option<(&str, &str, u32)> {
     None
 }
 
-fn matches_token(song: &Song, token: &str) -> bool {
-    let lower = token.to_lowercase();
-    if let Some((field, op, num)) = parse_numeric_filter(&lower) {
-        return match field {
-            "rate" | "sr" | "hz" => song
-                .details
-                .sample_rate
-                .is_some_and(|r| cmp_num(r, op, num)),
-            "bits" | "depth" | "bitdepth" => song
-                .details
-                .bit_depth
-                .is_some_and(|b| cmp_num(u32::from(b), op, num)),
-            "bitrate" | "kbps" => song.details.bitrate.is_some_and(|b| cmp_num(b, op, num)),
-            "year" => song.year.is_some_and(|y| cmp_num(y, op, num)),
-            "played" | "plays" => cmp_num(song.play_count, op, num),
-            "duration" | "secs" => cmp_num(song.duration.max(0.) as u32, op, num),
-            _ => song.matches(token),
+impl Token {
+    fn parse(token: &str) -> Self {
+        let lower = token.to_lowercase();
+        let words = || Self::Words(crate::text::Words::new(token));
+        if let Some((field, op, value)) = parse_numeric_filter(&lower) {
+            let field = match field {
+                "rate" | "sr" | "hz" => NumberField::Rate,
+                "bits" | "depth" | "bitdepth" => NumberField::Bits,
+                "bitrate" | "kbps" => NumberField::Bitrate,
+                "year" => NumberField::Year,
+                "played" | "plays" => NumberField::Plays,
+                "duration" | "secs" => NumberField::Duration,
+                _ => return words(),
+            };
+            return Self::Number { field, op, value };
+        }
+        let Some((field, value)) = lower.split_once(':') else {
+            return words();
         };
+        let value = value.trim();
+        let on = value != "false" && value != "0";
+        let text = |field| Self::Text(field, value.to_owned());
+        match field.trim() {
+            "lossless" => Self::Flag(Flag::Lossless, on),
+            "hires" | "hi-res" => Self::Flag(Flag::HiRes, on),
+            "dsd" => Self::Flag(Flag::Dsd, on),
+            "cue" => Self::Flag(Flag::Cue, on),
+            "favorite" | "fav" => Self::Flag(Flag::Favorite, on),
+            "unplayed" => Self::Flag(Flag::Unplayed, on),
+            "rg" | "replaygain" => Self::Flag(
+                Flag::ReplayGain,
+                !matches!(value, "missing" | "none" | "false"),
+            ),
+            "format" | "codec" => text(TextField::Format),
+            "artist" => text(TextField::Artist),
+            "album" => text(TextField::Album),
+            "genre" => text(TextField::Genre),
+            "composer" => text(TextField::Composer),
+            "title" => text(TextField::Title),
+            _ => words(),
+        }
     }
 
-    if let Some((field, value)) = lower.split_once(':') {
-        let v = value.trim();
-        return match field.trim() {
-            "lossless" => song.is_lossless() == (v != "false" && v != "0"),
-            "hires" | "hi-res" => song.is_hires() == (v != "false" && v != "0"),
-            "dsd" => song.details.is_dsd == (v != "false" && v != "0"),
-            "cue" => song.details.cue_audio_path.is_some() == (v != "false" && v != "0"),
-            "favorite" | "fav" => song.favorite == (v != "false" && v != "0"),
-            "unplayed" => (song.play_count == 0) == (v != "false" && v != "0"),
-            "rg" | "replaygain" => {
-                let has_rg = song.details.tags.contains_key("ReplayGain track")
-                    || song.details.tags.contains_key("ReplayGain album");
-                match v {
-                    "missing" | "none" | "false" => !has_rg,
-                    _ => has_rg,
+    fn matches(&self, song: &Song) -> bool {
+        let details = &song.details;
+        match self {
+            Self::Number { field, op, value } => match field {
+                NumberField::Rate => details.sample_rate,
+                NumberField::Bits => details.bit_depth.map(u32::from),
+                NumberField::Bitrate => details.bitrate,
+                NumberField::Year => song.year,
+                NumberField::Plays => Some(song.play_count),
+                NumberField::Duration => Some(song.duration.max(0.) as u32),
+            }
+            .is_some_and(|actual| cmp_num(actual, op, *value)),
+            Self::Flag(flag, on) => {
+                *on == match flag {
+                    Flag::Lossless => song.is_lossless(),
+                    Flag::HiRes => song.is_hires(),
+                    Flag::Dsd => details.is_dsd,
+                    Flag::Cue => song.is_cue_track(),
+                    Flag::Favorite => song.favorite,
+                    Flag::Unplayed => song.play_count == 0,
+                    Flag::ReplayGain => {
+                        details.tags.contains_key("ReplayGain track")
+                            || details.tags.contains_key("ReplayGain album")
+                    }
                 }
             }
-            "format" | "codec" => song.details.format.to_lowercase().contains(v),
-            "artist" => {
-                song.artist.to_lowercase().contains(v)
-                    || song.album_artist.to_lowercase().contains(v)
+            Self::Text(field, value) => {
+                let has = |text: &str| crate::text::contains_lowercase(text, value);
+                match field {
+                    TextField::Format => has(&details.format),
+                    TextField::Artist => has(&song.artist) || has(&song.album_artist),
+                    TextField::Album => has(&song.album),
+                    TextField::Genre => has(&song.genre),
+                    TextField::Composer => {
+                        has(&details.composer)
+                            || details.tags.get("Composer").is_some_and(|c| has(c))
+                    }
+                    TextField::Title => has(&song.title),
+                }
             }
-            "album" => song.album.to_lowercase().contains(v),
-            "genre" => song.genre.to_lowercase().contains(v),
-            "composer" => {
-                song.details.composer.to_lowercase().contains(v)
-                    || song
-                        .details
-                        .tags
-                        .get("Composer")
-                        .is_some_and(|c| c.to_lowercase().contains(v))
-            }
-            "title" => song.title.to_lowercase().contains(v),
-            _ => song.matches(token),
-        };
+            Self::Words(words) => song.matches_words(words),
+        }
     }
-
-    song.matches(token)
 }
 
 #[cfg(test)]

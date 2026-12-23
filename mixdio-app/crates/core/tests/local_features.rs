@@ -25,6 +25,11 @@ fn copy_tone(root: &Path, name: &str) -> Song {
     .unwrap();
     scanner::read_song(&path, &root.join("covers")).unwrap()
 }
+/// Snapshots and queues share songs.
+fn shared(songs: impl IntoIterator<Item = Song>) -> Vec<std::sync::Arc<Song>> {
+    songs.into_iter().map(Into::into).collect()
+}
+
 #[test]
 fn portable_playlists_preserve_unicode_relative_paths_and_duplicates() {
     let temp = tempfile::tempdir().unwrap();
@@ -119,7 +124,7 @@ fn excluded_tracks_keep_library_identity_history_and_playlist_order() {
 #[test]
 fn recently_played_is_sorted_by_last_play_without_unplayed_tracks() {
     let snapshot = mixdio_core::model::Snapshot {
-        songs: vec![
+        songs: shared([
             Song {
                 id: 1,
                 last_played: Some(100),
@@ -134,7 +139,7 @@ fn recently_played_is_sorted_by_last_play_without_unplayed_tracks() {
                 id: 3,
                 ..Default::default()
             },
-        ],
+        ]),
         ..Default::default()
     };
     let rows = build_rows(

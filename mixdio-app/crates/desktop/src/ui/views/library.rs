@@ -120,11 +120,7 @@ impl MusicApp {
         {
             let view = cx.entity().downgrade();
             let columns = self.gallery_columns;
-            let drawer_w = if self.right_drawer.is_some() {
-                320.
-            } else {
-                0.
-            };
+            let drawer_w = self.drawer_width();
             let gallery = uniform_list(
                 "gallery",
                 if artist_gallery {
@@ -135,7 +131,7 @@ impl MusicApp {
                 .div_ceil(columns),
                 move |range, window, cx| {
                     let width = ((f32::from(window.viewport_size().width)
-                        - 236.
+                        - columns::SIDEBAR_WIDTH
                         - drawer_w
                         - 64.
                         - (columns - 1) as f32 * 12.)
@@ -145,7 +141,7 @@ impl MusicApp {
                         range
                             .map(|row| {
                                 let mut strip =
-                                    div().w_full().h(px(width + 92.)).px_6().flex().gap_3();
+                                    div().w_full().h(px(width + 60.)).px_6().flex().gap_3();
                                 for col in 0..columns {
                                     let index = row * columns + col;
                                     strip = strip.child(
@@ -206,6 +202,8 @@ impl MusicApp {
                 self.page,
                 Page::Search | Page::Folder(_) | Page::FolderBrowser
             ) {
+                let table = self.table_columns(window);
+                let cell = |width: f32| div().w(px(width)).flex_shrink_0();
                 body = body.child(
                     div()
                         .h(px(34.))
@@ -221,26 +219,23 @@ impl MusicApp {
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
                         .text_color(cx.theme().muted_foreground.opacity(0.8))
-                        .when(self.selection_mode, |d| d.child(div().w(px(16.))))
-                        .child(div().w(px(34.)).text_center().child("#"))
-                        .when(self.preferences.show_artwork, |d| d.child(div().w(px(38.))))
-                        .child(div().flex_1().min_w_0().child("TITLE"))
-                        .when(
-                            !matches!(self.page, Page::Album(..) | Page::Queue | Page::Playlist(_)),
-                            |d| {
-                                d.child(div().w(px(140.)).child("ARTIST"))
-                                    .child(div().w(px(150.)).child("ALBUM"))
-                            },
-                        )
-                        .child(div().w(px(124.)).text_right().child("FORMAT"))
-                        .child(div().w(px(44.)).text_right().child("TIME"))
-                        .child(div().w(px(
-                            if matches!(self.page, Page::Queue | Page::Playlist(_)) {
-                                172.
-                            } else {
-                                74.
-                            },
-                        ))),
+                        .when(self.selection_mode, |d| {
+                            d.child(div().w(px(16.)).flex_shrink_0())
+                        })
+                        .child(cell(columns::NUMBER).text_center().child("#"))
+                        .when(self.preferences.show_artwork, |d| {
+                            d.child(cell(columns::ARTWORK))
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child("TITLE"))
+                        .when_some(table.details, |d, (artist, album)| {
+                            d.child(cell(artist).child("ARTIST"))
+                                .child(cell(album).child("ALBUM"))
+                        })
+                        .when(table.format, |d| {
+                            d.child(cell(columns::FORMAT).text_right().child("FORMAT"))
+                        })
+                        .child(cell(columns::TIME).text_right().child("TIME"))
+                        .child(cell(table.actions)),
                 );
             }
             body.child(

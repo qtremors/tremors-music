@@ -109,7 +109,7 @@ impl MusicApp {
         self.metadata_error = None;
         self.lyric_error = None;
         if let Page::BatchMetadata(ids) = &page {
-            let selected: Vec<&Song> = self
+            let selected: Vec<&Arc<Song>> = self
                 .snapshot
                 .songs
                 .iter()

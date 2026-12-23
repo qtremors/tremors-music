@@ -6,6 +6,8 @@
 mod audio_settings;
 mod backup;
 mod browsing;
+mod columns;
+mod covers;
 mod dialogs;
 mod file_tasks;
 mod inputs;
@@ -35,15 +37,14 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use mixdio_core::{
     browsing::{
-        BrowsePage as Page, BrowseRow as Row, HomeSection, artist_albums, build_rows,
-        home_sections, song_index, visible_songs,
+        BrowsePage as Page, BrowseRow as Row, artist_albums, build_rows, song_index, visible_songs,
     },
     lyrics::{active_line, parse_lrc},
     model::{Snapshot, Song, count_label, duration_label},
     playback::{self as audio, AudioCommand, AudioEvent, AudioHandle},
     queue::Queue,
     service::{self, LibraryCommand, LibraryEvent, LibraryHandle},
-    settings::{AppPaths, Preferences, RepeatMode, SongSort},
+    settings::{AlbumSort, AppPaths, Preferences, RepeatMode, SongSort},
 };
 use std::{
     path::PathBuf,
@@ -198,7 +199,7 @@ struct MusicApp {
     loaded: bool,
     page: Page,
     rows: Vec<Row>,
-    home_sections: Vec<HomeSection>,
+    row_summary: browsing::RowSummary,
     artist_collections: Vec<Row>,
     show_artist_albums: bool,
     gallery_columns: usize,
@@ -235,17 +236,28 @@ struct MusicApp {
     seeking: bool,
     scanning: bool,
     status: String,
+    status_seen: (String, Instant),
+    status_error: Option<String>,
     warnings: Vec<String>,
     metadata_error: Option<String>,
     lyric_error: Option<String>,
     overlay: Option<Overlay>,
     history: Vec<Page>,
     saved_at: Instant,
+    /// Playback position shown by the last repaint it caused.
+    painted_position: f64,
+    /// When unsaved preference changes began, such as while a volume key repeats.
+    preferences_changed: Option<Instant>,
     muted: bool,
     immersive: bool,
     right_drawer: Option<RightDrawer>,
     drawer_scroll: ScrollHandle,
-    cover_palette_cache: std::collections::HashMap<PathBuf, Option<Hsla>>,
+    /// Lyric line last followed by the side panel.
+    drawer_line: Option<usize>,
+    drawer_queue_scroll: UniformListScrollHandle,
+    drawer_position: Option<usize>,
+    /// Artwork accents as raw HSL. `None` while pending or when a cover has no clear colour.
+    cover_palette_cache: std::collections::HashMap<PathBuf, Option<(f32, f32, f32)>>,
     lyrics_scroll: ListState,
     lyric_plain_lines: Arc<Vec<String>>,
     lyrics_source: Option<(i64, String)>,
@@ -261,8 +273,9 @@ struct MusicApp {
 fn cover_element(cover: Option<PathBuf>, size: f32, cx: &App) -> AnyElement {
     let large = size >= 48.;
     if let Some(path) = cover {
-        img(path)
+        covers::cover_image(path, size)
             .size(px(size))
+            .flex_shrink_0()
             .object_fit(ObjectFit::Cover)
             .when(large, |d| d.rounded_xl())
             .when(!large, |d| d.rounded_lg())
@@ -283,7 +296,7 @@ fn cover_element(cover: Option<PathBuf>, size: f32, cx: &App) -> AnyElement {
     }
 }
 
-fn collection_artwork(cover: Option<PathBuf>, round: bool, cx: &App) -> AnyElement {
+fn collection_artwork(cover: Option<PathBuf>, size: f32, round: bool, cx: &App) -> AnyElement {
     let light = cx.theme().mode == ThemeMode::Light;
     let artwork = div()
         .w_full()
@@ -296,7 +309,7 @@ fn collection_artwork(cover: Option<PathBuf>, round: bool, cx: &App) -> AnyEleme
     match cover {
         Some(path) => artwork
             .child(
-                img(path)
+                covers::cover_image(path, size)
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .when(round, |image| image.rounded_full())
@@ -320,7 +333,7 @@ fn collection_artwork(cover: Option<PathBuf>, round: bool, cx: &App) -> AnyEleme
     }
 }
 
-fn collage_tile(cover: Option<PathBuf>, quadrant: usize, cx: &App) -> AnyElement {
+fn collage_tile(cover: Option<PathBuf>, size: f32, quadrant: usize, cx: &App) -> AnyElement {
     let radius = px(16.);
     let tile = div()
         .w_full()
@@ -334,7 +347,7 @@ fn collage_tile(cover: Option<PathBuf>, quadrant: usize, cx: &App) -> AnyElement
     match cover {
         Some(path) => tile
             .child(
-                img(path)
+                covers::cover_image(path, size)
                     .size_full()
                     .object_fit(ObjectFit::Cover)
                     .when(quadrant == 0, |image| image.rounded_tl(radius))

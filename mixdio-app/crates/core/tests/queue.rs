@@ -75,7 +75,7 @@ fn empty_and_invalid_queue_operations_are_safe() {
     assert!(q.next(true).is_none());
     assert!(q.previous().is_none());
     q.set_shuffle(true);
-    q.replace(vec![], 0);
+    q.replace(Vec::<Song>::new(), 0);
     assert!(!q.remove(0));
     assert!(q.select(999).is_none());
     q.append(song(1));

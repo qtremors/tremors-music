@@ -242,7 +242,7 @@ fn offline_replaygain_and_batch_metadata_preserve_untouched_tags() {
     song1.id = 1;
     let mut song2 = s2;
     song2.id = 2;
-    snapshot.songs = vec![song1, song2];
+    snapshot.songs = vec![song1.into(), song2.into()];
 
     let prefs = Preferences::default();
     let queue = Queue::default();

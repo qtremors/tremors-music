@@ -136,7 +136,7 @@ impl MusicApp {
                     SliderEvent::Release(SliderValue::Single(v)) => {
                         this.preferences.volume = *v / 100.;
                         this.muted = false;
-                        this.send_library(LibraryCommand::Preferences(this.preferences.clone()));
+                        this.save_preferences();
                     }
                     _ => {}
                 }
@@ -194,7 +194,7 @@ impl MusicApp {
             loaded: false,
             page: Page::Home,
             rows: Vec::new(),
-            home_sections: Vec::new(),
+            row_summary: Default::default(),
             artist_collections: Vec::new(),
             show_artist_albums: true,
             gallery_columns: 4,
@@ -231,16 +231,23 @@ impl MusicApp {
             seeking: false,
             scanning: false,
             status: "Loading your library…".into(),
+            status_seen: (String::new(), Instant::now()),
+            status_error: None,
             warnings: Vec::new(),
             metadata_error: None,
             lyric_error: None,
             overlay: None,
             history: Vec::new(),
             saved_at: Instant::now(),
+            painted_position: 0.,
+            preferences_changed: None,
             muted: false,
             immersive: false,
             right_drawer: None,
             drawer_scroll: ScrollHandle::new(),
+            drawer_line: None,
+            drawer_queue_scroll: UniformListScrollHandle::new(),
+            drawer_position: None,
             cover_palette_cache: std::collections::HashMap::new(),
             lyrics_scroll,
             lyric_plain_lines: Arc::new(Vec::new()),
@@ -258,14 +265,36 @@ impl MusicApp {
     pub(in crate::ui) fn send_library(&mut self, command: LibraryCommand) {
         if self.library.commands.send(command).is_err() {
             self.status = "Library worker stopped. Restart the app.".into();
+            self.status_error = Some(self.status.clone());
         }
     }
 
     pub(in crate::ui) fn send_audio(&mut self, command: AudioCommand) {
         if self.audio.commands.send(command).is_err() {
             self.status = "Audio worker stopped. Restart the app.".into();
+            self.status_error = Some(self.status.clone());
             self.is_playing = false;
         }
+    }
+
+    /// Clear finished notices after a while. Errors, warnings, and running work stay until they
+    /// are dismissed or replaced.
+    fn expire_status(&mut self) -> bool {
+        if self.status_seen.0 != self.status {
+            self.status_seen = (self.status.clone(), Instant::now());
+            return false;
+        }
+        let keep = self.status.is_empty()
+            || self.status.ends_with('…')
+            || self.scanning
+            || self.rg_progress.is_some()
+            || !self.warnings.is_empty()
+            || self.status_error.as_ref() == Some(&self.status);
+        if keep || self.status_seen.1.elapsed() < Duration::from_secs(8) {
+            return false;
+        }
+        self.status.clear();
+        true
     }
 
     pub(in crate::ui) fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,12 +359,21 @@ impl MusicApp {
                         };
                         self.initialized = true;
                     }
+                    // Settings saves and unchanged rescans return the same music. Keep the view.
+                    let previous = &self.snapshot.preferences;
+                    let next = &snapshot.preferences;
+                    if self.snapshot_revision > 0
+                        && snapshot.same_library(&self.snapshot)
+                        && previous.smart_playlists == next.smart_playlists
+                    {
+                        self.snapshot = snapshot;
+                        continue;
+                    }
                     let removed = self.queue.reconcile(&snapshot.songs);
                     if removed {
                         self.stop();
                     }
                     self.cache_lyrics();
-                    self.home_sections = home_sections(&snapshot);
                     self.snapshot = snapshot;
                     self.snapshot_revision = self.snapshot_revision.wrapping_add(1);
                     if let Page::Playlist(id) = self.page
@@ -355,8 +393,11 @@ impl MusicApp {
                 }
                 LibraryEvent::ScanProgress(p) => {
                     self.status = format!(
-                        "Scanning: {} tracks read · {} skipped · {}",
-                        p.imported, p.skipped, p.current
+                        "Scanning: {} of {} · {} new · {}",
+                        p.discovered,
+                        p.total.max(p.discovered),
+                        p.imported,
+                        p.current
                     )
                 }
                 LibraryEvent::ScanFinished { message, warnings } => {
@@ -380,6 +421,7 @@ impl MusicApp {
                 }
                 LibraryEvent::LyricsError(id, message) => {
                     self.status = message.clone();
+                    self.status_error = Some(message.clone());
                     if let Some(editor) = &mut self.lyric_editor
                         && editor.document.song_id == id
                     {
@@ -400,6 +442,7 @@ impl MusicApp {
                 LibraryEvent::MetadataError(id, message) => {
                     self.audio_edit_pending = false;
                     self.status = message.clone();
+                    self.status_error = Some(message.clone());
                     if self.page == Page::Metadata(id) {
                         if let Some(editor) = &mut self.metadata {
                             editor.saving = false;
@@ -424,7 +467,8 @@ impl MusicApp {
                 LibraryEvent::Error(message) => {
                     self.rg_progress = None;
                     self.audio_edit_pending = false;
-                    self.status = message;
+                    self.status = message.clone();
+                    self.status_error = Some(message);
                     self.scanning = false;
                 }
             }
@@ -460,7 +504,7 @@ impl MusicApp {
                     {
                         self.stop();
                         self.expire_timer();
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     } else if self.prepared_next.as_ref().is_some_and(|next| {
                         next.token == track.token && next.song_id == track.song_id
@@ -481,7 +525,7 @@ impl MusicApp {
                         self.cache_lyrics();
                         self.persist_queue();
                         self.send_library(LibraryCommand::Played(track.song_id));
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     } else {
                         // The previous track finished in the audio thread, but the queue or repeat
@@ -493,7 +537,7 @@ impl MusicApp {
                         } else {
                             self.stop();
                         }
-                        self.rebuild();
+                        self.queue_changed();
                         changed = true;
                     }
                 }
@@ -517,14 +561,12 @@ impl MusicApp {
                     position,
                     paused,
                 } if generation == self.generation && !self.ended => {
-                    let previous_position = self.position;
                     let previous_playing = self.is_playing;
                     if !self.seeking {
                         self.position = position.as_secs_f64();
                     }
                     self.is_playing = !paused;
-                    changed |=
-                        self.position != previous_position || self.is_playing != previous_playing;
+                    changed |= self.is_playing != previous_playing;
                 }
                 AudioEvent::Finished { generation } if generation == self.generation => {
                     self.is_playing = false;
@@ -539,7 +581,7 @@ impl MusicApp {
                     } else if self.queue.next(true).is_some() {
                         self.load_current();
                     }
-                    self.rebuild();
+                    self.queue_changed();
                     changed = true;
                 }
                 AudioEvent::Error {
@@ -547,7 +589,8 @@ impl MusicApp {
                     message,
                     fatal,
                 } if generation == self.generation => {
-                    self.status = message;
+                    self.status = message.clone();
+                    self.status_error = Some(message);
                     if fatal {
                         self.loading = false;
                         self.loaded = false;
@@ -558,6 +601,8 @@ impl MusicApp {
                 _ => {}
             }
         }
+        covers::trim(window, cx);
+        changed |= self.expire_status();
         self.sync_preload();
         changed |= self.poll_files();
         changed |= self.poll_timer();
@@ -619,10 +664,10 @@ impl MusicApp {
                 }
                 _ => {}
             }
-            self.rebuild();
+            self.queue_changed();
             changed = true;
         }
-        let song = self.queue.current();
+        let song = self.queue.current().map(Arc::as_ref);
         let revision = song.map(crate::media::revision);
         if let Some(media) = &mut self.media {
             if revision != self.media_revision {
@@ -641,7 +686,13 @@ impl MusicApp {
         }
         if self.initialized && self.is_playing && self.saved_at.elapsed() >= Duration::from_secs(5)
         {
-            self.persist_queue();
+            self.persist_position();
+        }
+        if self
+            .preferences_changed
+            .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+        {
+            self.save_preferences();
         }
         if self.page == Page::Lyrics || self.immersive {
             let active = active_line(&self.lyric_lines, self.lyric_position());
@@ -658,6 +709,18 @@ impl MusicApp {
                 changed = true;
             }
         }
+        changed |= self.follow_drawer_lyrics();
+        // Positions arrive ten times a second, but most move the seek bar by less than a pixel.
+        // Repaint for them only when the clock or bar looks different, or while words light up.
+        let timed_words = (self.page == Page::Lyrics || self.immersive)
+            && self.position != self.painted_position
+            && self
+                .lyric_index
+                .and_then(|index| self.lyric_lines.get(index))
+                .is_some_and(|line| !line.words.is_empty());
+        if timed_words || self.position as u64 != self.painted_position as u64 {
+            changed = true;
+        }
         if !self.seeking {
             let percent = if self.duration > 0. {
                 ((self.position / self.duration) * 100.).clamp(0., 100.) as f32
@@ -668,13 +731,14 @@ impl MusicApp {
                 SliderValue::Single(v) => v,
                 SliderValue::Range(v, _) => v,
             };
-            if changed || (current_percent - percent).abs() > 0.05 {
+            if changed || (current_percent - percent).abs() > 0.2 {
                 self.seek
                     .update(cx, |slider, cx| slider.set_value(percent, window, cx));
                 changed = true;
             }
         }
         if changed {
+            self.painted_position = self.position;
             cx.notify();
         }
     }

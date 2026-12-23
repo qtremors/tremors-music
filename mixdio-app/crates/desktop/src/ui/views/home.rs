@@ -36,13 +36,13 @@ impl MusicApp {
             .flex()
             .flex_col()
             .gap_7();
-        let hires_count = self.snapshot.songs.iter().filter(|s| s.is_hires()).count();
+        let hires_count = self.snapshot.overview.hires;
         let hires_sub = if hires_count > 0 {
             format!("{hires_count} hi-res masters")
         } else {
             "24-bit, >48 kHz & DSD".into()
         };
-        let fav_count = self.snapshot.songs.iter().filter(|s| s.favorite).count();
+        let fav_count = self.snapshot.overview.favorites;
         let fav_sub = if fav_count > 0 {
             count_label(fav_count, "favorite")
         } else {
@@ -169,7 +169,7 @@ impl MusicApp {
             div().px_2().flex().gap_3().children(quick_cards)
         };
         body = body.child(shortcuts);
-        for (section_index, section) in self.home_sections.iter().enumerate() {
+        for (section_index, section) in self.snapshot.overview.home.iter().enumerate() {
             let page = section.page.clone();
             let scroll = self.home_scroll.entry(section.title).or_default().clone();
             let mut shelf = div().flex_shrink_0().flex().flex_col().gap_3().child(

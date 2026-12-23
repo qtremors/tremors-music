@@ -19,6 +19,11 @@ fn song(id: i64, title: &str, artist: &str) -> Song {
     }
 }
 
+/// Snapshots and queues share songs.
+fn shared(songs: impl IntoIterator<Item = Song>) -> Vec<std::sync::Arc<Song>> {
+    songs.into_iter().map(Into::into).collect()
+}
+
 fn rows(snapshot: &Snapshot, page: &BrowsePage, query: &str, queue: &Queue) -> Vec<BrowseRow> {
     build_rows(snapshot, page, query, queue, &Preferences::default())
 }
@@ -26,7 +31,7 @@ fn rows(snapshot: &Snapshot, page: &BrowsePage, query: &str, queue: &Queue) -> V
 #[test]
 fn search_groups_do_not_shift_playable_song_selection() {
     let snapshot = Snapshot {
-        songs: vec![song(1, "Blue sky", "Blue"), song(2, "Blue", "Other")],
+        songs: shared([song(1, "Blue sky", "Blue"), song(2, "Blue", "Other")]),
         ..Default::default()
     };
     let results = rows(&snapshot, &BrowsePage::Search, "Blue", &Queue::default());
@@ -72,7 +77,7 @@ fn filtered_queue_rows_keep_their_original_duplicate_positions() {
 #[test]
 fn playlist_filtering_preserves_entry_identity_and_order() {
     let snapshot = Snapshot {
-        songs: vec![song(1, "Keep", "A"), song(2, "Other", "B")],
+        songs: shared([song(1, "Keep", "A"), song(2, "Other", "B")]),
         playlists: vec![Playlist {
             id: 10,
             name: "Duplicates".into(),
@@ -110,7 +115,7 @@ fn playlist_filtering_preserves_entry_identity_and_order() {
 #[test]
 fn albums_with_the_same_title_keep_distinct_album_artists() {
     let snapshot = Snapshot {
-        songs: vec![song(1, "A", "First"), song(2, "B", "Second")],
+        songs: shared([song(1, "A", "First"), song(2, "B", "Second")]),
         ..Default::default()
     };
     let groups = rows(&snapshot, &BrowsePage::Albums, "", &Queue::default());
@@ -127,7 +132,7 @@ fn albums_with_the_same_title_keep_distinct_album_artists() {
 #[test]
 fn empty_search_and_missing_playlists_have_no_playable_results() {
     let snapshot = Snapshot {
-        songs: vec![song(1, "One", "A")],
+        songs: shared([song(1, "One", "A")]),
         ..Default::default()
     };
     for (page, query) in [(BrowsePage::Search, "  "), (BrowsePage::Playlist(99), "")] {
@@ -141,7 +146,7 @@ fn empty_search_and_missing_playlists_have_no_playable_results() {
 fn home_shelves_rank_whole_albums_and_keep_album_artists_distinct() {
     use mixdio_core::browsing::home_sections;
     let snapshot = Snapshot {
-        songs: vec![
+        songs: shared([
             Song {
                 added_at: 10,
                 play_count: 3,
@@ -162,7 +167,7 @@ fn home_shelves_rank_whole_albums_and_keep_album_artists_distinct() {
                 added_at: 40,
                 ..song(4, "Four", "Third")
             },
-        ],
+        ]),
         ..Default::default()
     };
     let sections = home_sections(&snapshot);
@@ -200,14 +205,12 @@ fn home_shelves_are_bounded_and_do_not_fabricate_content() {
     use mixdio_core::browsing::home_sections;
     assert!(home_sections(&Snapshot::default()).is_empty());
     let snapshot = Snapshot {
-        songs: (0..50)
-            .map(|id| Song {
-                album: format!("Album {id}"),
-                added_at: id,
-                play_count: 1,
-                ..song(id, "Track", "Artist")
-            })
-            .collect(),
+        songs: shared((0..50).map(|id| Song {
+            album: format!("Album {id}"),
+            added_at: id,
+            play_count: 1,
+            ..song(id, "Track", "Artist")
+        })),
         playlists: vec![Playlist {
             id: 9,
             name: "Empty mix".into(),
@@ -244,7 +247,7 @@ fn home_shelves_are_bounded_and_do_not_fabricate_content() {
 fn artist_album_navigation_includes_compilations_and_excludes_other_performers() {
     use mixdio_core::browsing::artist_albums;
     let snapshot = Snapshot {
-        songs: vec![
+        songs: shared([
             Song {
                 album_artist: "Various artists".into(),
                 ..song(1, "Feature", "Guest")
@@ -261,7 +264,7 @@ fn artist_album_navigation_includes_compilations_and_excludes_other_performers()
                 album: "Different record".into(),
                 ..song(3, "Other", "Someone else")
             },
-        ],
+        ]),
         ..Default::default()
     };
     let albums = artist_albums(&snapshot, "Guest");
@@ -277,4 +280,79 @@ fn artist_album_navigation_includes_compilations_and_excludes_other_performers()
         assert!(tracks.iter().any(|s| s.artist == "Guest"));
     }
     assert!(artist_albums(&snapshot, "Missing").is_empty());
+}
+
+fn group_titles(rows: &[BrowseRow]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| match row {
+            BrowseRow::Group { title, .. } => Some(title.clone()),
+            BrowseRow::Song { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn collections_ignore_case_and_order_numbers_by_value() {
+    let album = |id: i64, title: &str| Song {
+        album: title.into(),
+        ..song(id, &format!("Track {id}"), "Artist")
+    };
+    let snapshot = Snapshot {
+        songs: shared([
+            album(10, "Volume 10"),
+            album(2, "volume 2"),
+            album(3, "Zebra"),
+            album(4, "abba"),
+        ]),
+        ..Default::default()
+    };
+    let albums = rows(&snapshot, &BrowsePage::Albums, "", &Queue::default());
+    assert_eq!(
+        group_titles(&albums),
+        ["abba", "volume 2", "Volume 10", "Zebra"]
+    );
+    let songs = rows(&snapshot, &BrowsePage::Library, "", &Queue::default());
+    assert_eq!(
+        visible_songs(&songs)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 10]
+    );
+}
+
+#[test]
+fn albums_sort_by_year_artist_and_date_added() {
+    use mixdio_core::settings::AlbumSort;
+    let album = |id: i64, title: &str, artist: &str, year: u32, added_at: i64| Song {
+        album: title.into(),
+        year: Some(year),
+        added_at,
+        ..song(id, title, artist)
+    };
+    let snapshot = Snapshot {
+        songs: shared([
+            album(1, "A", "Zed", 2001, 5),
+            album(2, "B", "Amy", 1999, 9),
+            album(3, "C", "Amy", 1990, 1),
+        ]),
+        ..Default::default()
+    };
+    let titles = |album_sort, albums_descending| {
+        group_titles(&build_rows(
+            &snapshot,
+            &BrowsePage::Albums,
+            "",
+            &Queue::default(),
+            &Preferences {
+                album_sort,
+                albums_descending,
+                ..Default::default()
+            },
+        ))
+    };
+    assert_eq!(titles(AlbumSort::Title, true), ["C", "B", "A"]);
+    assert_eq!(titles(AlbumSort::Year, false), ["C", "B", "A"]);
+    assert_eq!(titles(AlbumSort::Artist, false), ["C", "B", "A"]);
+    assert_eq!(titles(AlbumSort::Added, true), ["B", "A", "C"]);
 }

@@ -227,7 +227,7 @@ pub(super) fn execute(
             let by_path: HashMap<_, _> = snapshot
                 .songs
                 .iter()
-                .map(|s| (s.path.as_path(), s))
+                .map(|s| (s.path.as_path(), s.as_ref()))
                 .collect();
             let mut newly_read: HashMap<PathBuf, crate::model::Song> = HashMap::new();
             let mut warnings = imported.warnings;
@@ -306,7 +306,7 @@ pub(super) fn execute(
                 .iter()
                 .find(|p| p.id == *id)
                 .context("Playlist no longer exists")?;
-            let by_id: HashMap<_, _> = snapshot.songs.iter().map(|s| (s.id, s)).collect();
+            let by_id: HashMap<_, _> = snapshot.songs.iter().map(|s| (s.id, s.as_ref())).collect();
             let songs: Vec<_> = playlist
                 .entries
                 .iter()

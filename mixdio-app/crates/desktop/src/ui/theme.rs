@@ -100,28 +100,46 @@ impl MusicApp {
         }
     }
 
-    pub(in crate::ui) fn artwork_tint(&mut self, cover: Option<&PathBuf>) -> Option<Hsla> {
+    /// Accent colour for a cover. Covers are analysed in the background, so the first call for a
+    /// cover returns `None` and the view refreshes when the colour is known.
+    pub(in crate::ui) fn artwork_tint(
+        &mut self,
+        cover: Option<&PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Option<Hsla> {
         let path = cover?;
-        if let Some(cached) = self.cover_palette_cache.get(path) {
-            return *cached;
-        }
-        let extracted = mixdio_core::scanner::extract_cover_hsl(path).map(|(h, s, l)| {
+        let Some(cached) = self.cover_palette_cache.get(path) else {
+            if self.cover_palette_cache.len() > 512 {
+                self.cover_palette_cache.clear();
+            }
+            self.cover_palette_cache.insert(path.clone(), None);
+            let path = path.clone();
+            let source = path.clone();
+            let extracted = cx
+                .background_executor()
+                .spawn(async move { mixdio_core::scanner::extract_cover_hsl(&source) });
+            cx.spawn(async move |this, cx| {
+                let color = extracted.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.cover_palette_cache.insert(path, color);
+                    cx.notify();
+                });
+            })
+            .detach();
+            return None;
+        };
+        cached.map(|(h, s, l)| {
             if self.preferences.light_theme {
                 hsla(h, s.clamp(0.30, 0.65), l.clamp(0.45, 0.62), 1.0)
             } else {
                 hsla(h, s.clamp(0.38, 0.78), l.clamp(0.40, 0.56), 1.0)
             }
-        });
-        if self.cover_palette_cache.len() > 512 {
-            self.cover_palette_cache.clear();
-        }
-        self.cover_palette_cache.insert(path.clone(), extracted);
-        extracted
+        })
     }
 
-    pub(in crate::ui) fn active_artwork_tint(&mut self) -> Option<Hsla> {
+    pub(in crate::ui) fn active_artwork_tint(&mut self, cx: &mut Context<Self>) -> Option<Hsla> {
         let cover = self.queue.current().and_then(|s| s.cover.clone());
-        self.artwork_tint(cover.as_ref())
+        self.artwork_tint(cover.as_ref(), cx)
     }
 
     pub(in crate::ui) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,15 +190,15 @@ impl MusicApp {
 
             let (background, sidebar, card, muted, border, text, secondary, input) = if light {
                 (
-                    0xf6f6f9, 0xeeeef3, 0xffffff, 0xe8e8ef, 0xe0e0e8, 0x121217, 0x626270, 0xffffff,
+                    0xf6f6f9, 0xeeeef3, 0xffffff, 0xe8e8ef, 0xe0e0e8, 0x121217, 0x626270, 0xcfcfda,
                 )
             } else if self.preferences.oled_theme {
                 (
-                    0x000000, 0x07070a, 0x0f0f13, 0x1a1a22, 0x202028, 0xf5f5f7, 0x8e8e9b, 0x111116,
+                    0x000000, 0x07070a, 0x0f0f13, 0x1a1a22, 0x202028, 0xf5f5f7, 0x8e8e9b, 0x34343f,
                 )
             } else {
                 (
-                    0x0f0f12, 0x141418, 0x1a1a1f, 0x24242c, 0x26262f, 0xf5f5f7, 0x90909e, 0x1c1c22,
+                    0x0f0f12, 0x141418, 0x1a1a1f, 0x24242c, 0x26262f, 0xf5f5f7, 0x90909e, 0x3b3b47,
                 )
             };
             theme.colors.background = rgb(background).into();

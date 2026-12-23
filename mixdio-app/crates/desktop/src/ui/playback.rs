@@ -33,11 +33,59 @@ impl MusicApp {
         self.lyrics_source = source;
         self.lyric_index = None;
         self.lyric_follow = true;
+        self.drawer_line = None;
+        self.drawer_scroll.set_offset(Default::default());
+    }
+
+    /// Keep the current line in view in the side panel, unless the listener scrolled it away.
+    /// Returns whether the highlighted line changed.
+    pub(in crate::ui) fn follow_drawer_lyrics(&mut self) -> bool {
+        /// Earlier lines kept above the current one.
+        const CONTEXT: usize = 4;
+        if self.right_drawer != Some(RightDrawer::Lyrics) {
+            self.drawer_line = None;
+            return false;
+        }
+        let active = active_line(&self.lyric_lines, self.lyric_position());
+        if active == self.drawer_line {
+            return false;
+        }
+        let following = self.drawer_line.is_none_or(|line| {
+            let view = self.drawer_scroll.bounds();
+            let scrolled = self.drawer_scroll.offset().y;
+            self.drawer_scroll.bounds_for_item(line).is_none_or(|line| {
+                line.bottom() + scrolled > view.top() && line.top() + scrolled < view.bottom()
+            })
+        });
+        if following && let Some(line) = active {
+            self.drawer_scroll
+                .scroll_to_top_of_item(line.saturating_sub(CONTEXT));
+        }
+        self.drawer_line = active;
+        true
     }
 
     pub(in crate::ui) fn persist_queue(&mut self) {
         self.send_library(LibraryCommand::Session(self.queue.state(self.position)));
         self.saved_at = Instant::now();
+    }
+
+    /// Save progress within the current track. Queue changes need `persist_queue`.
+    pub(in crate::ui) fn persist_position(&mut self) {
+        self.send_library(LibraryCommand::Position(self.position));
+        self.saved_at = Instant::now();
+    }
+
+    pub(in crate::ui) fn save_preferences(&mut self) {
+        self.preferences_changed = None;
+        self.preferences.shuffle = self.queue.shuffle;
+        self.preferences.repeat = self.queue.repeat;
+        self.send_library(LibraryCommand::Preferences(self.preferences.clone()));
+    }
+
+    /// Save shortly, combining bursts such as a held volume key. Shutdown saves any remainder.
+    pub(in crate::ui) fn save_preferences_soon(&mut self) {
+        self.preferences_changed.get_or_insert_with(Instant::now);
     }
 
     pub(in crate::ui) fn load_current(&mut self) {
@@ -180,7 +228,7 @@ impl MusicApp {
             } else {
                 AudioCommand::Pause
             });
-            self.persist_queue();
+            self.persist_position();
         }
     }
 
@@ -191,7 +239,7 @@ impl MusicApp {
         if self.queue.next(false).is_some() {
             self.load_current();
         }
-        self.rebuild();
+        self.queue_changed();
     }
 
     pub(in crate::ui) fn previous(&mut self) {
@@ -203,18 +251,16 @@ impl MusicApp {
                 self.seek_to(0.);
             } else {
                 self.position = 0.;
-                self.persist_queue();
+                self.persist_position();
             }
         } else if self.queue.previous().is_some() {
             self.load_current();
         }
-        self.rebuild();
+        self.queue_changed();
     }
 
     pub(in crate::ui) fn persist_modes(&mut self) {
-        self.preferences.shuffle = self.queue.shuffle;
-        self.preferences.repeat = self.queue.repeat;
-        self.send_library(LibraryCommand::Preferences(self.preferences.clone()));
+        self.save_preferences();
         self.persist_queue();
     }
 
@@ -251,7 +297,7 @@ impl MusicApp {
             self.send_audio(AudioCommand::Seek(
                 Duration::try_from_secs_f64(target).unwrap_or_default(),
             ));
-            self.persist_queue();
+            self.persist_position();
         }
     }
 
@@ -271,7 +317,7 @@ impl MusicApp {
         self.volume.update(cx, |slider, cx| {
             slider.set_value(self.preferences.volume * 100., window, cx)
         });
-        self.persist_modes();
+        self.save_preferences_soon();
         cx.notify();
     }
 
