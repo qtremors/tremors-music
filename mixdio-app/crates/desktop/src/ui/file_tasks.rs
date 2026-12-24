@@ -11,6 +11,8 @@ pub(super) enum FileTask {
     ExportPlaylist(i64, bool),
     Artwork(String),
     MetadataPicture(i64),
+    /// A cover for every file being edited together.
+    BatchCover,
     ExcludeFolder,
     ImportAutoEq,
 }
@@ -38,9 +40,11 @@ impl MusicApp {
                     .add_filter("UTF-8 playlist", &["m3u8"])
                     .set_file_name("playlist.m3u8")
                     .save_file(),
-                FileTask::Artwork(_) | FileTask::MetadataPicture(_) => dialog
-                    .add_filter("Artwork", &["jpg", "jpeg", "png", "webp"])
-                    .pick_file(),
+                FileTask::Artwork(_) | FileTask::MetadataPicture(_) | FileTask::BatchCover => {
+                    dialog
+                        .add_filter("Artwork", &["jpg", "jpeg", "png", "webp"])
+                        .pick_file()
+                }
                 FileTask::ExcludeFolder => dialog.pick_folder(),
                 FileTask::ImportAutoEq => dialog
                     .add_filter("AutoEQ / Equalizer APO", &["txt"])
@@ -95,6 +99,7 @@ impl MusicApp {
                     self.send_library(LibraryCommand::LoadPicture(id, path))
                 }
                 FileTask::MetadataPicture(_) => {}
+                FileTask::BatchCover => self.set_batch_cover(path),
                 FileTask::ExcludeFolder => {
                     if let Some(normalized) = Preferences::normalize_excluded_folder(&path)
                         && !self.preferences.excluded_folders.contains(&normalized)

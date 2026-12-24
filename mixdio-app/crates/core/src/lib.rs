@@ -9,6 +9,7 @@ pub mod library;
 pub mod listening;
 pub mod lyrics;
 pub mod model;
+pub mod open;
 pub mod playback;
 pub mod queue;
 pub mod radio;

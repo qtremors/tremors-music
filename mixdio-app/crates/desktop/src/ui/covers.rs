@@ -189,10 +189,19 @@ pub(super) fn end_frames(region: EntityId, cx: &mut App) {
 
 /// Release idle covers beyond the memory budget. Call between frames.
 pub(super) fn trim(window: &mut Window, cx: &mut App) {
+    release(BUDGET_BYTES, window, cx);
+}
+
+/// Release every cover that no region shows.
+pub(super) fn release_idle(window: &mut Window, cx: &mut App) {
+    release(0, window, cx);
+}
+
+fn release(budget: usize, window: &mut Window, cx: &mut App) {
     let Some(cache) = cx.try_global::<CoverCache>() else {
         return;
     };
-    let expired = cache.0.borrow_mut().expired(BUDGET_BYTES);
+    let expired = cache.0.borrow_mut().expired(budget);
     for key in expired {
         if let Some(Ok(image)) = cx.fetch_asset::<CoverLoader>(&key) {
             cx.drop_image(image, Some(window));

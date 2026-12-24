@@ -92,6 +92,12 @@ impl Song {
             .unwrap_or(self.path.as_path())
     }
 
+    /// Whether this track was opened from a file the library does not have. Such tracks can only
+    /// be played: they cannot be favorites, join playlists, or count as listened.
+    pub fn is_outside(&self) -> bool {
+        self.id < 0
+    }
+
     pub fn is_cue_track(&self) -> bool {
         self.details.cue_audio_path.is_some()
     }

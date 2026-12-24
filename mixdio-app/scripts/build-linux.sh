@@ -73,10 +73,25 @@ cat > "$staging/$name/mixdio.desktop" <<'DESKTOP'
 Type=Application
 Name=Mixdio
 Comment=Your music. Your space.
-Exec=mixdio
+Exec=mixdio %F
 Icon=mixdio
 Terminal=false
 Categories=AudioVideo;Audio;Player;
+StartupWMClass=mixdio
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/aiff;audio/x-aiff;audio/x-caf;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/x-m4b;audio/aac;audio/x-matroska;audio/x-wavpack;audio/x-ape;audio/x-dsf;audio/x-dff;application/x-cue;audio/x-mpegurl;audio/mpegurl;application/vnd.apple.mpegurl;inode/directory;
+Actions=Toggle;Next;Previous;
+
+[Desktop Action Toggle]
+Name=Play or pause
+Exec=mixdio --toggle
+
+[Desktop Action Next]
+Name=Next track
+Exec=mixdio --next
+
+[Desktop Action Previous]
+Name=Previous track
+Exec=mixdio --previous
 DESKTOP
 cat > "$staging/$name/START-HERE.txt" <<'INFO'
 Run ./mixdio from an extracted folder on a Linux desktop.

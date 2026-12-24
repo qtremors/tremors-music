@@ -5,7 +5,32 @@
 
 use super::*;
 
+/// Shelves this close to the visible part of the page are ready before they scroll into it.
+const READY: Pixels = px(480.);
+
+/// The cards of a shelf worth building: those in view and a few beside them.
+fn near(scroll: &ScrollHandle, step: f32, columns: usize) -> std::ops::Range<usize> {
+    let width = f32::from(scroll.bounds().size.width);
+    let first = (f32::from(-scroll.offset().x).max(0.) / step) as usize;
+    // Unknown until it was drawn once.
+    let shown = if width > 0. {
+        (width / step).ceil() as usize
+    } else {
+        columns
+    };
+    first.saturating_sub(2)..first + shown + 3
+}
+
 impl MusicApp {
+    /// The height of a part of the page that is too far from view to be worth building.
+    fn far_away(&self, item: usize) -> Option<Pixels> {
+        let view = self.page_scroll.bounds();
+        let part = self.page_scroll.bounds_for_item(item)?;
+        let top = part.top() + self.page_scroll.offset().y;
+        let far = top > view.bottom() + READY || top + part.size.height < view.top() - READY;
+        (far && part.size.height > px(0.)).then_some(part.size.height)
+    }
+
     pub(in crate::ui) fn render_home(
         &mut self,
         window: &mut Window,
@@ -57,7 +82,7 @@ impl MusicApp {
             ),
             (
                 "Recently played",
-                "Jump right back in".into(),
+                "What you heard lately".into(),
                 Page::RecentlyPlayed,
                 IconName::Clock,
                 palette.emerald_bg,
@@ -161,6 +186,14 @@ impl MusicApp {
         for (section_index, section) in self.snapshot.overview.home.iter().enumerate() {
             let page = section.page.clone();
             let scroll = self.home_scroll.entry(section.title).or_default().clone();
+            // The shortcuts come first among the page's children.
+            if let Some(height) = self.far_away(section_index + 1) {
+                body = body.child(div().flex_shrink_0().h(height));
+                continue;
+            }
+            let fits = section.rows.len() <= grid.columns;
+            // One card stays in view to show where the shelf continues.
+            let leap = grid.columns.saturating_sub(1).max(1) as f32;
             let mut shelf = div().flex_shrink_0().flex().flex_col().gap_3().child(
                 div()
                     .px_2()
@@ -174,54 +207,55 @@ impl MusicApp {
                             .font_weight(FontWeight::EXTRA_BOLD)
                             .child(section.title),
                     )
-                    .children(
-                        [
-                            (-1., IconName::ChevronLeft, "Previous collections"),
-                            (1., IconName::ChevronRight, "More collections"),
-                        ]
-                        .into_iter()
-                        .map(|(direction, icon, label)| {
-                            let handle = scroll.clone();
-                            Button::new((
-                                if direction < 0. {
-                                    "shelf-prev"
-                                } else {
-                                    "shelf-next"
-                                },
-                                section_index,
-                            ))
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .icon(Icon::new(icon))
-                            .tooltip(label)
-                            .accessibility_label(label)
-                            .disabled(
-                                section.rows.len() <= grid.columns
-                                    || (direction < 0. && scroll.offset().x >= px(-0.5))
-                                    || (direction > 0.
-                                        && scroll.max_offset().x > px(0.)
-                                        && -scroll.offset().x >= scroll.max_offset().x - px(0.5)),
-                            )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    let mut offset = handle.offset();
-                                    offset.x = (offset.x
-                                        - px(direction * (card_width + grid.gap) * 2.))
-                                    .clamp(-handle.max_offset().x, px(0.));
-                                    handle.set_offset(offset);
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                    )
+                    .when(!fits, |d| {
+                        d.children(
+                            [
+                                (-1., IconName::ChevronLeft, "Previous collections"),
+                                (1., IconName::ChevronRight, "More collections"),
+                            ]
+                            .into_iter()
+                            .map(|(direction, icon, label)| {
+                                let handle = scroll.clone();
+                                Button::new((
+                                    if direction < 0. {
+                                        "shelf-prev"
+                                    } else {
+                                        "shelf-next"
+                                    },
+                                    section_index,
+                                ))
+                                .ghost()
+                                .small()
+                                .rounded_full()
+                                .icon(Icon::new(icon))
+                                .tooltip(label)
+                                .accessibility_label(label)
+                                .disabled(
+                                    (direction < 0. && scroll.offset().x >= px(-0.5))
+                                        || (direction > 0.
+                                            && scroll.max_offset().x > px(0.)
+                                            && -scroll.offset().x
+                                                >= scroll.max_offset().x - px(0.5)),
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        let mut offset = handle.offset();
+                                        offset.x = (offset.x
+                                            - px(direction * (card_width + grid.gap) * leap))
+                                        .clamp(-handle.max_offset().x, px(0.));
+                                        handle.set_offset(offset);
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        )
+                    })
                     .child(
                         Button::new(("shelf-all", section_index))
                             .ghost()
                             .small()
                             .rounded_full()
                             .label("See all")
-                            .icon(Icon::new(IconName::ChevronRight))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(page.clone(), window, cx)
                             })),
@@ -237,7 +271,12 @@ impl MusicApp {
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
                 .track_scroll(&scroll);
+            let near = near(&scroll, card_width + grid.gap, grid.columns);
             for (index, row) in section.rows.iter().enumerate() {
+                if !near.contains(&index) {
+                    strip = strip.child(div().w(px(card_width)).flex_shrink_0());
+                    continue;
+                }
                 strip = strip.child(div().w(px(card_width)).flex_shrink_0().child(
                     self.render_collection_card(
                         row.clone(),

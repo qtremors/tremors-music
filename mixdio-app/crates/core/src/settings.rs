@@ -51,6 +51,8 @@ pub struct Preferences {
     pub gapless: bool,
     /// Continue with similar music when the queue runs out.
     pub autoplay: bool,
+    /// Keep playing in the notification area when the window is closed.
+    pub close_to_tray: bool,
     /// Keep play counts and listening history.
     pub remember_listening: bool,
     pub playback_speed: f32,
@@ -104,6 +106,7 @@ impl Default for Preferences {
             album_replay_gain: false,
             gapless: true,
             autoplay: false,
+            close_to_tray: false,
             remember_listening: true,
             playback_speed: 1.,
             audio_effects: Default::default(),

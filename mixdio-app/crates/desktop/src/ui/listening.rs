@@ -16,6 +16,8 @@ impl MusicApp {
     fn record_listen(&mut self, listen: Option<Listen>) {
         if let Some(listen) = listen
             && self.preferences.remember_listening
+            // Files opened from outside the library have no history.
+            && listen.song_id >= 0
         {
             self.send_library(LibraryCommand::Listened(listen));
             if self.page == Page::Listening {
@@ -38,6 +40,7 @@ impl MusicApp {
     pub(in crate::ui) fn track_progressed(&mut self, position: f64) {
         if let Some(id) = self.tracker.advance(position)
             && self.preferences.remember_listening
+            && id >= 0
         {
             self.send_library(LibraryCommand::Played(id));
         }

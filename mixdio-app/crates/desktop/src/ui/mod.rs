@@ -7,6 +7,7 @@ mod actions;
 mod assets;
 mod audio_settings;
 mod backup;
+mod batch;
 mod browsing;
 mod columns;
 mod covers;
@@ -16,8 +17,10 @@ mod inputs;
 mod listening;
 mod lyric_editor;
 mod metadata;
+mod mini;
 mod motion;
 mod navigation;
+mod opening;
 mod panels;
 mod playback;
 mod queue_tools;
@@ -91,6 +94,7 @@ actions!(
         ShowQueue,
         ShowLyrics,
         Fullscreen,
+        MiniPlayerMode,
         Back,
         Escape,
         PageUp,
@@ -158,18 +162,6 @@ enum Overlay {
     RelocateFolder(PathBuf),
 }
 
-struct BatchMetadataDraft {
-    song_ids: Vec<i64>,
-    artist: Entity<InputState>,
-    album: Entity<InputState>,
-    album_artist: Entity<InputState>,
-    genre: Entity<InputState>,
-    composer: Entity<InputState>,
-    year: Entity<InputState>,
-    disc: Entity<InputState>,
-    disc_total: Entity<InputState>,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::ui) enum RightDrawer {
     Queue,
@@ -182,7 +174,7 @@ struct MusicApp {
     backup_review: Option<backup::BackupReview>,
     selection: selection::Selection,
     metadata: Option<metadata::MetadataEditor>,
-    batch_metadata: Option<BatchMetadataDraft>,
+    batch_editor: Option<batch::Editor>,
     lyric_editor: Option<lyric_editor::Editor>,
     file_tx: mpsc::Sender<(file_tasks::FileTask, Option<PathBuf>)>,
     file_rx: mpsc::Receiver<(file_tasks::FileTask, Option<PathBuf>)>,
@@ -260,6 +252,8 @@ struct MusicApp {
     status: String,
     status_seen: (String, Instant),
     status_error: Option<String>,
+    /// The library could not be opened, so nothing in it can be shown or saved.
+    library_failed: bool,
     warnings: Vec<String>,
     metadata_error: Option<String>,
     lyric_error: Option<String>,
@@ -274,6 +268,16 @@ struct MusicApp {
     painted_position: f64,
     /// When unsaved preference changes began, such as while a volume key repeats.
     preferences_changed: Option<Instant>,
+    /// Files on their way from outside the library to the queue.
+    opening: opening::Opening,
+    main_window: AnyWindowHandle,
+    mini: Option<mini::Open>,
+    mini_placement: Option<window_state::Placement>,
+    /// Whether the window is out of sight, so its artwork is not kept in memory.
+    resting: bool,
+    /// The icon in the notification area, while closing the window keeps the music playing.
+    #[cfg(windows)]
+    tray: Option<crate::native::Tray>,
     muted: bool,
     immersive: bool,
     right_drawer: Option<RightDrawer>,
@@ -420,7 +424,8 @@ fn register_bundled_fonts(cx: &App) {
     }
 }
 
-pub fn run() -> anyhow::Result<()> {
+/// Show the app. Other copies pass on what they were asked to do through `requests`.
+pub fn run(requests: Option<mpsc::Receiver<crate::launch::Request>>) -> anyhow::Result<()> {
     let paths = AppPaths::discover()?;
     let startup_error = std::rc::Rc::new(std::cell::RefCell::new(None));
     let window_error = startup_error.clone();
@@ -502,6 +507,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("ctrl-q", ShowQueue, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("ctrl-l", ShowLyrics, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("ctrl-f", FilterPage, Some("Player && !PopupMenu")),
+                KeyBinding::new("ctrl-shift-m", MiniPlayerMode, Some("Player && !PopupMenu")),
                 KeyBinding::new("f11", Fullscreen, Some("Player && !PopupMenu")),
                 KeyBinding::new("alt-left", Back, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("escape", Escape, Some("Player && !PopupMenu")),
@@ -533,10 +539,10 @@ pub fn run() -> anyhow::Result<()> {
                         px(window_state::MINIMUM.0),
                         px(window_state::MINIMUM.1),
                     )),
-                    ..Default::default()
+                    ..window_state::identity()
                 },
                 cx,
-                move |window, cx| cx.new(|cx| MusicApp::new(paths, window, cx)),
+                move |window, cx| cx.new(|cx| MusicApp::new(paths, requests, window, cx)),
             ) {
                 *window_error.borrow_mut() = Some(error.context("Could not open Mixdio"));
                 cx.quit();

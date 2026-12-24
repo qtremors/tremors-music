@@ -17,6 +17,7 @@ impl MusicApp {
     pub(in crate::ui) fn draft_dirty(&self) -> bool {
         self.metadata.as_ref().is_some_and(|e| e.dirty)
             || self.lyric_editor.as_ref().is_some_and(|e| e.dirty)
+            || self.batch_editor.as_ref().is_some_and(batch::Editor::dirty)
     }
     pub(in crate::ui) fn receive_lyrics(
         &mut self,
@@ -97,7 +98,11 @@ impl MusicApp {
     }
     pub(in crate::ui) fn render_lyric_tools(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.studio_palette();
-        let song_id = self.queue.current().map(|s| s.id);
+        let song_id = self
+            .queue
+            .current()
+            .filter(|song| !song.is_outside())
+            .map(|song| song.id);
         div()
             .flex_shrink_0()
             .flex()

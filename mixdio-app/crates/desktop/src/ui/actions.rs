@@ -36,6 +36,8 @@ pub(super) enum Act {
     Remove,
     Go(Page),
     Reveal,
+    /// Add the folder of a track opened from outside the library.
+    AddFolder(PathBuf),
     EditTags,
     EditLyrics,
     ReplayGain,
@@ -175,6 +177,39 @@ fn track_entries(song: &Song, place: Place, movable: bool, current: bool) -> Vec
             entry("Track details", Act::Details),
         ],
     ]
+}
+
+/// Groups of menu entries for a track the library does not have.
+fn outside_entries(song: &Song, place: Place, current: bool) -> Vec<Vec<Entry>> {
+    let mut groups = track_entries(song, place, place.queue_index.is_some(), current);
+    for group in &mut groups {
+        group.retain(|(_, act)| {
+            !matches!(
+                act,
+                Act::Favorite(_)
+                    | Act::AddToPlaylist
+                    | Act::Go(_)
+                    | Act::EditTags
+                    | Act::EditLyrics
+                    | Act::ReplayGain
+            )
+        });
+    }
+    if let Some(folder) = song.audio_path().parent() {
+        let name = folder
+            .file_name()
+            .unwrap_or(folder.as_os_str())
+            .to_string_lossy();
+        groups[2].insert(
+            0,
+            entry(
+                format!("Add folder {name} to library"),
+                Act::AddFolder(folder.to_path_buf()),
+            ),
+        );
+    }
+    groups.retain(|group| !group.is_empty());
+    groups
 }
 
 /// Groups of menu entries for a page that holds tracks.
@@ -329,7 +364,12 @@ impl MusicApp {
                     .current()
                     .is_some_and(|other| other.id == song.id),
             };
-            track_entries(&song, place, movable, current && this.is_playing)
+            let current = current && this.is_playing;
+            if song.is_outside() {
+                outside_entries(&song, place, current)
+            } else {
+                track_entries(&song, place, movable, current)
+            }
         };
         Self::menu_of(target, entries, cx)
     }
@@ -448,11 +488,10 @@ impl MusicApp {
             }
             Act::StopAfter => self.stop_after_track(),
             Act::Favorite(on) => {
-                let ids: Vec<_> = self
-                    .target_songs(target)
-                    .iter()
-                    .map(|song| song.id)
-                    .collect();
+                let songs = self.target_songs(target);
+                let Some(ids) = self.library_ids(&songs) else {
+                    return cx.notify();
+                };
                 if ids.len() > 1 {
                     let count = count_label(ids.len(), "track");
                     self.status = if on {
@@ -464,12 +503,10 @@ impl MusicApp {
                 self.send_library(LibraryCommand::SetFavorites(ids, on));
             }
             Act::AddToPlaylist => {
-                let ids = self
-                    .target_songs(target)
-                    .iter()
-                    .map(|song| song.id)
-                    .collect();
-                self.choose_playlist(ids, window, cx);
+                let songs = self.target_songs(target);
+                if let Some(ids) = self.library_ids(&songs) {
+                    self.choose_playlist(ids, window, cx);
+                }
             }
             Act::Move(by) => {
                 if let Target::Track(_, place) = target {
@@ -490,14 +527,24 @@ impl MusicApp {
                     }
                 }
             },
+            Act::AddFolder(folder) => {
+                self.library.cancel.store(false, Ordering::Relaxed);
+                self.scanning = true;
+                self.send_library(LibraryCommand::AddFolderAndScan(folder));
+            }
             Act::EditTags => self.edit_tags(target, window, cx),
             Act::EditLyrics => {
-                if let Target::Track(song, _) = target {
+                if let Target::Track(song, _) = target
+                    && self.library_ids(std::slice::from_ref(song)).is_some()
+                {
                     self.navigate(Page::LyricsEditor(song.id), window, cx);
                 }
             }
             Act::ReplayGain => {
-                let song_ids: Vec<_> = self.target_songs(target).iter().map(|s| s.id).collect();
+                let songs = self.target_songs(target);
+                let Some(song_ids) = self.library_ids(&songs) else {
+                    return cx.notify();
+                };
                 if song_ids.is_empty() || self.scanning || self.rg_progress.is_some() {
                     self.status = "Wait for the current scan to finish.".into();
                 } else {
@@ -611,7 +658,11 @@ impl MusicApp {
     }
 
     fn edit_tags(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let songs = self.target_songs(target);
+        let mut songs = self.target_songs(target);
+        if self.library_ids(&songs).is_none() {
+            return;
+        }
+        songs.retain(|song| !song.is_outside());
         // Sheets define their tracks, so there is no file of their own to write to.
         let ids: Vec<_> = songs
             .iter()
@@ -771,11 +822,10 @@ impl MusicApp {
                 }
             }
             _ => {
-                let songs: Vec<_> = self
-                    .target_songs(&drag.target)
-                    .iter()
-                    .map(|s| s.id)
-                    .collect();
+                let songs = self.target_songs(&drag.target);
+                let Some(songs) = self.library_ids(&songs) else {
+                    return;
+                };
                 match at {
                     Some(at) => {
                         for (offset, song) in songs.into_iter().enumerate() {
@@ -789,49 +839,6 @@ impl MusicApp {
                     None => self.add_to_playlist(playlist, songs),
                 }
             }
-        }
-    }
-
-    /// Folders and playlists dropped on the window join the library. Tracks it already has play.
-    pub(in crate::ui) fn drop_files(&mut self, paths: &[PathBuf]) {
-        let mut folders = 0;
-        let mut playlists = 0;
-        let mut files = Vec::new();
-        for path in paths {
-            let extension = path
-                .extension()
-                .map(|extension| extension.to_string_lossy().to_lowercase());
-            if path.is_dir() {
-                folders += 1;
-                self.send_library(LibraryCommand::AddFolder(path.clone()));
-            } else if matches!(extension.as_deref(), Some("m3u" | "m3u8")) {
-                playlists += 1;
-                self.send_library(LibraryCommand::ImportPlaylist(path.clone()));
-            } else {
-                files.push(path);
-            }
-        }
-        if folders > 0 {
-            self.start_scan();
-            return;
-        }
-        let known: Vec<_> = files
-            .iter()
-            .flat_map(|path| {
-                self.snapshot
-                    .songs
-                    .iter()
-                    .filter(|song| song.audio_path() == path.as_path())
-                    .cloned()
-            })
-            .collect();
-        if !known.is_empty() {
-            self.queue.replace(known, 0);
-            self.load_current();
-            self.queue_changed();
-        } else if playlists == 0 && !files.is_empty() {
-            self.status =
-                "These files are not in your library. Drop their folder to add it.".into();
         }
     }
 }

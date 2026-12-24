@@ -113,7 +113,7 @@ fn reader_count(files: usize) -> usize {
 }
 
 /// Malformed files can hit bugs in format libraries. Report them like any other unreadable file.
-fn read_song_safely(path: &Path, covers: &Path) -> Result<Song> {
+pub(crate) fn read_song_safely(path: &Path, covers: &Path) -> Result<Song> {
     std::panic::catch_unwind(|| read_song(path, covers))
         .unwrap_or_else(|_| bail!("Could not read this file"))
 }
@@ -343,6 +343,12 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+/// The tracks of one CUE sheet, without comparing them to the library.
+pub(crate) fn read_cue_sheet(cue_path: &Path, covers: &Path) -> Result<Vec<Song>> {
+    read_cue_songs(cue_path, covers, &HashMap::new(), &mut HashMap::new())
+        .map(|(songs, _, _)| songs)
 }
 
 fn read_cue_songs(
@@ -684,8 +690,9 @@ pub fn read_song(path: &Path, covers: &Path) -> Result<Song> {
             })
             .and_then(|s| s.trim().get(..4))
             .and_then(|s| s.parse().ok()),
-        track: tag.and_then(|t| t.track()),
-        disc: tag.and_then(|t| t.disk()),
+        // MP3 writes a total without a number as "0/3".
+        track: tag.and_then(|t| t.track()).filter(|&number| number > 0),
+        disc: tag.and_then(|t| t.disk()).filter(|&number| number > 0),
         details: TrackDetails {
             file_size,
             modified_ns,

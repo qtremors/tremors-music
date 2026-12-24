@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "mixdio"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -4293,12 +4293,13 @@ dependencies = [
  "rfd",
  "souvlaki",
  "url",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
 [[package]]
 name = "mixdio-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "ape-decoder",
@@ -4309,6 +4310,7 @@ dependencies = [
  "hound",
  "image",
  "lofty",
+ "log",
  "notify",
  "rand 0.9.5",
  "roxmltree 0.20.0",

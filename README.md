@@ -37,9 +37,11 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 
 ## Features
 
-- **Library home:** Rediscover recently added albums, records in your rotation, and your own playlists, all drawn from music on your device.
+- **Library home:** Jump back into what you played last, and rediscover recent additions, a daily pick, records in your rotation, your artists, and your playlists, all drawn from music on your device.
 - **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Filter any page with Ctrl + F. Every list can be shown as large, medium, or small covers, a list, or a compact list, sorted by up to 17 properties in either direction, with the columns you choose. Each page remembers its view.
 - **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the floating dock. Fullscreen shows artwork and lyrics side by side. Use the grouped sidebar to move through your library.
+- **Open anything:** Open audio files, folders, CUE sheets, and M3U playlists from your file manager or drop them on the window. They play right away, in the library or not.
+- **Mini player:** Shrink Mixdio to a small window with artwork, controls, and seeking. On Windows it stays on top, and Mixdio can keep playing in the notification area after its window closes.
 - **Music folders:** Browse indexed directories and subfolders, play a whole subtree, or choose folders with a native picker or typed paths. Scan incrementally, watch for changes, cancel scans, and relocate folders while retaining matching records.
 - **Playback:** Pure-Rust universal audio decoding (FLAC, ALAC, WAV, AIFF, CAF, WavPack, Monkey’s Audio, DSD `.dsf`/`.dff`, Opus, Ogg Vorbis, MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets), gapless preloading, Shared/Exclusive output, Rubato Sinc resampling, 64-bit Graphic & Parametric EQ with AutoEQ `.txt` import, BS2B crossfeed, preamp, balance, and 0.5–2× speed.
 - **Queues and playlists:** Select tracks, albums, or whole pages with the mouse or keyboard, and drag them to playlists and the queue. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.
@@ -49,7 +51,7 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 - **Resume listening:** Save your queue and position. Reopening restores playback paused.
 - **Lyrics:** Read plain lyrics, LRC, enhanced LRC word timing, common TTML timing, and millisecond ID3 SYLT. Follow or seek by line, adjust a saved per-track offset, and edit local lyric sidecars with conflict and unsaved-edit guards.
 - **Personalization:** Refined Dark Studio, true-black OLED, and Crisp Light themes, seven accents, reduced motion, artwork visibility, fullscreen playback, and keyboard shortcuts.
-- **Metadata editing:** Edit standard and extended tags, embedded lyrics, and artwork in each file’s supported format, or batch-edit shared album tags. Saving validates a temporary copy before replacing the original; library identity and curation are retained.
+- **Metadata editing:** Edit standard and extended tags, embedded lyrics, and artwork in each file’s supported format, or edit the tags and cover of several files together. Saving validates a temporary copy before replacing the original; library identity and curation are retained.
 - **Sleep timer:** Choose 5–90 minutes, an optional final fade, and whether to finish the current track.
 - **Portable playlists:** Import UTF-8 M3U/M3U8 files and export playlists with relative paths, preserving order and repeated tracks.
 - **Library tools:** Recently played tracks, local folder covers, custom artist and playlist images, folder exclusions, and a minimum-duration filter.
@@ -116,6 +118,7 @@ Smart Mixes and search accept rules separated by spaces, and a track must fit al
 | Ctrl + Q | Show queue |
 | Ctrl + L | Show lyrics |
 | F11 | Toggle fullscreen player |
+| Ctrl + Shift + M | Switch between the mini player and the full window |
 | Ctrl + , | Open settings |
 | Ctrl + Z | Undo the last removal |
 | F1, or ? | Show keyboard shortcuts |
@@ -125,6 +128,16 @@ Smart Mixes and search accept rules separated by spaces, and a track must fit al
 | Escape | Clear a filter or selection, close an overlay, or leave fullscreen |
 
 Playback shortcuts are disabled while editing text. Ctrl + K, F1, F11, and Escape remain available in inputs.
+
+### Command line
+
+`mixdio [FILE | FOLDER | PLAYLIST]…` plays what you name. Only one Mixdio runs at a time, so further commands reach the one already open:
+
+| Option | Action |
+| --- | --- |
+| `--enqueue` | Add the files to the queue instead of playing them |
+| `--toggle`, `--next`, `--previous`, `--stop` | Control playback |
+| `--version`, `--help` | Show the version or this list |
 
 ## Privacy
 

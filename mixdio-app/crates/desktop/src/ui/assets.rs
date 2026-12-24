@@ -45,6 +45,7 @@ icon_assets!(
         ListStart,
         Mic,
         Music,
+        PictureInPicture2,
         Repeat,
         Repeat1,
         Rows4,

@@ -59,6 +59,19 @@ pub fn builtin_smart_playlists() -> Vec<SmartPlaylist> {
     ]
 }
 
+/// What a built-in mix holds, in plain words. Mixes made by hand are described by their query.
+pub fn builtin_description(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "builtin:daily" => "50 tracks chosen at random",
+        "builtin:forgotten" => "Liked or often played, but not for two months",
+        "builtin:hires" => "More than CD quality",
+        "builtin:lossless" => "Nothing lost to compression",
+        "builtin:unplayed" => "Not played yet",
+        "builtin:missing-rg" => "Not measured for even loudness yet",
+        _ => return None,
+    })
+}
+
 pub fn all_smart_playlists(custom: &[SmartPlaylist]) -> Vec<SmartPlaylist> {
     let mut all = builtin_smart_playlists();
     all.extend(custom.iter().cloned());
@@ -533,6 +546,14 @@ impl Token {
 mod tests {
     use super::*;
     use crate::model::TrackDetails;
+
+    #[test]
+    fn every_built_in_mix_is_described() {
+        for mix in builtin_smart_playlists() {
+            assert!(builtin_description(&mix.id).is_some(), "{}", mix.name);
+        }
+        assert_eq!(builtin_description("custom:1"), None);
+    }
 
     #[test]
     fn evaluates_audiophile_smart_queries() {

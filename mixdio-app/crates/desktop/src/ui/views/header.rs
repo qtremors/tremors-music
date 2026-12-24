@@ -134,7 +134,9 @@ impl MusicApp {
             Page::Home => {
                 let overview = &self.snapshot.overview;
                 let (albums_count, lossless) = (overview.albums, overview.lossless);
-                if self.snapshot.songs.is_empty() {
+                if !self.initialized {
+                    String::new()
+                } else if self.snapshot.songs.is_empty() {
                     "Offline studio library".to_owned()
                 } else {
                     format!(
@@ -171,12 +173,7 @@ impl MusicApp {
             Page::Recent => format!("{track_count} · Recently imported"),
             Page::LyricsEditor(_) => "Plain, LRC, enhanced word-timed LRC, or TTML sidecar".into(),
             Page::Metadata(_) => "Native file tags & embedded artwork".into(),
-            Page::BatchMetadata(ids) => {
-                format!(
-                    "Apply shared tags across {} selected tracks — blank fields stay untouched",
-                    ids.len()
-                )
-            }
+            Page::BatchMetadata(ids) => count_label(ids.len(), "track"),
             Page::RecentlyPlayed => format!("{track_count} · Listening history"),
             Page::MostPlayed => format!("{track_count} · Most played"),
             Page::FolderBrowser => "Directory hierarchy across your indexed roots".into(),
@@ -190,13 +187,17 @@ impl MusicApp {
             Page::Issue(issue) => format!("{track_count} · {}", issue.advice()),
             Page::Lyrics => "Synchronized and static lyrics from local files".into(),
             Page::SmartPlaylist(id) => {
-                let query_str =
-                    mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
-                        .into_iter()
-                        .find(|sp| sp.id == *id)
-                        .map(|sp| sp.query)
-                        .unwrap_or_default();
-                format!("{track_count} · {} · {query_str}", total_label(total))
+                let about = match mixdio_core::smart::builtin_description(id) {
+                    Some(description) => description.to_owned(),
+                    None => self
+                        .preferences
+                        .smart_playlists
+                        .iter()
+                        .find(|mix| mix.id == *id)
+                        .map(|mix| mix.query.clone())
+                        .unwrap_or_default(),
+                };
+                format!("{track_count} · {} · {about}", total_label(total))
             }
             Page::Album(..) => {
                 let mut metadata = Vec::new();

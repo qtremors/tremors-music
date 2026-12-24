@@ -346,14 +346,27 @@ impl Queue {
         }
     }
 
+    /// Take over changes to the library. Tracks opened from outside it stay.
     pub fn reconcile(&mut self, songs: &[Arc<Song>]) -> bool {
         let by_id: std::collections::HashMap<_, _> = songs.iter().map(|s| (s.id, s)).collect();
+        let by_path: std::collections::HashMap<_, _> =
+            if self.tracks.iter().any(|song| song.is_outside()) {
+                songs.iter().map(|s| (s.path.clone(), s)).collect()
+            } else {
+                Default::default()
+            };
         let mut remap = vec![None; self.tracks.len()];
         let mut next_tracks = Vec::with_capacity(self.tracks.len());
         for (old_index, song) in self.tracks.drain(..).enumerate() {
-            if let Some(updated) = by_id.get(&song.id) {
+            let kept = if song.is_outside() {
+                // The library may have gained the file since it was opened.
+                Some(by_path.get(&song.path).map_or(song, |s| Arc::clone(s)))
+            } else {
+                by_id.get(&song.id).map(|s| Arc::clone(s))
+            };
+            if let Some(kept) = kept {
                 remap[old_index] = Some(next_tracks.len());
-                next_tracks.push(Arc::clone(updated));
+                next_tracks.push(kept);
             }
         }
         let mut current_removed = false;

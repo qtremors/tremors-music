@@ -191,13 +191,9 @@ pub(super) fn execute(
             Ok(Outcome {
                 event: Event::OperationFinished {
                     message: format!(
-                        "Updated metadata on {updated} track{}{}",
-                        if updated == 1 { "" } else { "s" },
-                        if warnings.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" ({} warnings)", warnings.len())
-                        }
+                        "Saved tags to {}{}.",
+                        crate::model::count_label(updated, "file"),
+                        crate::model::warning_suffix(warnings.len())
                     ),
                     warnings,
                 },

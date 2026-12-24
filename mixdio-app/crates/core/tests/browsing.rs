@@ -29,6 +29,13 @@ fn rows(snapshot: &Snapshot, page: &BrowsePage, query: &str, queue: &Queue) -> V
     build_rows(snapshot, page, query, queue, &Preferences::default())
 }
 
+fn group_title(row: &BrowseRow) -> &str {
+    match row {
+        BrowseRow::Group { title, .. } => title,
+        _ => panic!("expected a collection"),
+    }
+}
+
 #[test]
 fn search_groups_do_not_shift_playable_song_selection() {
     let snapshot = Snapshot {
@@ -171,8 +178,17 @@ fn home_shelves_rank_whole_albums_and_keep_album_artists_distinct() {
         ]),
         ..Default::default()
     };
-    let sections = home_sections(&snapshot);
-    assert_eq!(sections.len(), 2);
+    let sections = home_sections(&snapshot, 1);
+    // Three albums, two of them played, and three artists.
+    assert_eq!(
+        sections.iter().map(|s| s.title).collect::<Vec<_>>(),
+        ["Recently added", "In your rotation", "Your artists"]
+    );
+    assert_eq!(
+        sections[2].rows.iter().map(group_title).collect::<Vec<_>>(),
+        ["First", "Second", "Third"],
+        "artists come by plays"
+    );
     assert_eq!(sections[0].rows.len(), 3);
     let pages = |section: usize| {
         sections[section]
@@ -204,7 +220,7 @@ fn home_shelves_rank_whole_albums_and_keep_album_artists_distinct() {
 #[test]
 fn home_shelves_are_bounded_and_do_not_fabricate_content() {
     use mixdio_core::browsing::home_sections;
-    assert!(home_sections(&Snapshot::default()).is_empty());
+    assert!(home_sections(&Snapshot::default(), 0).is_empty());
     let snapshot = Snapshot {
         songs: shared((0..50).map(|id| Song {
             album: format!("Album {id}"),
@@ -219,13 +235,20 @@ fn home_shelves_are_bounded_and_do_not_fabricate_content() {
         }],
         ..Default::default()
     };
-    let sections = home_sections(&snapshot);
-    assert_eq!(sections.len(), 3);
-    assert_eq!(sections[0].rows.len(), 8);
-    assert_eq!(sections[1].rows.len(), 8);
-    assert_eq!(sections[2].rows.len(), 1);
+    let sections = home_sections(&snapshot, 1);
+    let sizes: Vec<_> = sections.iter().map(|s| (s.title, s.rows.len())).collect();
+    assert_eq!(
+        sizes,
+        [
+            ("Recently added", 20),
+            ("Picked for today", 20),
+            ("In your rotation", 20),
+            ("Your artists", 1),
+            ("Made by you", 1),
+        ]
+    );
     assert!(matches!(
-        &sections[2].rows[0],
+        &sections[4].rows[0],
         BrowseRow::Group {
             page: BrowsePage::Playlist(9),
             cover: None,
@@ -636,4 +659,42 @@ fn playlists_are_listed_in_the_order_they_were_created() {
     assert_eq!(listed(SortKey::Default, false), ["Beta", "Gamma", "Alpha"]);
     assert_eq!(listed(SortKey::Default, true), ["Alpha", "Gamma", "Beta"]);
     assert_eq!(listed(SortKey::Title, false), ["Alpha", "Beta", "Gamma"]);
+}
+
+#[test]
+fn daily_picks_change_with_the_day_and_avoid_other_shelves() {
+    use mixdio_core::browsing::home_sections;
+    let snapshot = Snapshot {
+        songs: shared((0..200).map(|id| Song {
+            album: format!("Album {id}"),
+            added_at: id,
+            last_played: (id < 5).then_some(id),
+            ..song(id, "Track", "Artist")
+        })),
+        ..Default::default()
+    };
+    let shelf = |day: u64, title: &str| -> Vec<String> {
+        home_sections(&snapshot, day)
+            .iter()
+            .find(|section| section.title == title)
+            .map(|section| {
+                section
+                    .rows
+                    .iter()
+                    .map(|row| group_title(row).to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let monday = shelf(1, "Picked for today");
+    assert_eq!(monday.len(), 20);
+    assert_eq!(monday, shelf(1, "Picked for today"));
+    assert_ne!(monday, shelf(2, "Picked for today"));
+    assert_eq!(
+        shelf(1, "Jump back in"),
+        ["Album 4", "Album 3", "Album 2", "Album 1", "Album 0"]
+    );
+    for other in ["Recently added", "Jump back in"] {
+        assert!(shelf(1, other).iter().all(|album| !monday.contains(album)));
+    }
 }

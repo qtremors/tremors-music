@@ -8,6 +8,7 @@ use crate::{
     text::{Words, contains_lowercase, natural_key},
     views::{GroupLabel, PageView, SortKey, ViewKind, sort_collections, sort_songs},
 };
+use std::hash::{Hash as _, Hasher as _};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
@@ -658,68 +659,116 @@ pub struct HomeSection {
     pub rows: Vec<BrowseRow>,
 }
 
-pub fn home_sections(snapshot: &Snapshot) -> Vec<HomeSection> {
+/// Collections on each shelf of the home page.
+pub const SHELF: usize = 20;
+
+/// Shelves for the home page, most personal first. `day` chooses the daily picks, which stay the
+/// same until it changes.
+pub fn home_sections(snapshot: &Snapshot, day: u64) -> Vec<HomeSection> {
     #[derive(Default)]
-    struct Shelf {
+    struct Album {
         cover: Option<PathBuf>,
         added: (i64, i64),
+        played: Option<i64>,
         plays: u64,
     }
-    let mut albums: BTreeMap<(&str, &str), Shelf> = BTreeMap::new();
+    type Key<'a> = (&'a str, &'a str);
+    let mut albums: BTreeMap<Key, Album> = BTreeMap::new();
     for song in &snapshot.songs {
-        let shelf = albums.entry((&song.album, &song.album_artist)).or_default();
-        if shelf.cover.is_none() {
-            shelf.cover.clone_from(&song.cover);
+        let album = albums.entry((&song.album, &song.album_artist)).or_default();
+        if album.cover.is_none() {
+            album.cover.clone_from(&song.cover);
         }
-        shelf.added = shelf.added.max((song.added_at, song.id));
-        shelf.plays += u64::from(song.play_count);
+        album.added = album.added.max((song.added_at, song.id));
+        album.played = album.played.max(song.last_played);
+        album.plays += u64::from(song.play_count);
     }
-    let mut recent: Vec<_> = albums
-        .iter()
-        .map(|(album, shelf)| (shelf.added, album))
-        .collect();
-    let mut rotation: Vec<_> = albums
-        .iter()
-        .filter(|(_, shelf)| shelf.plays > 0)
-        .map(|(album, shelf)| (shelf.plays, album))
-        .collect();
-    let row = |key: &(&str, &str)| BrowseRow::Group {
-        title: key.0.to_owned(),
-        subtitle: key.1.to_owned(),
-        cover: albums.get(key).and_then(|shelf| shelf.cover.clone()),
-        page: BrowsePage::Album(key.0.to_owned(), key.1.to_owned()),
-        stats: GroupStats::default(),
-    };
-    recent.sort_by_key(|(added, _)| std::cmp::Reverse(*added));
-    rotation.sort_by_key(|(plays, _)| std::cmp::Reverse(*plays));
-    let mut sections = vec![
-        HomeSection {
-            title: "Recently added",
-            page: BrowsePage::Recent,
-            rows: recent.iter().take(8).map(|(_, key)| row(key)).collect(),
-        },
-        HomeSection {
-            title: "In your rotation",
-            page: BrowsePage::MostPlayed,
-            rows: rotation.iter().take(8).map(|(_, key)| row(key)).collect(),
-        },
-    ];
-    sections.push(HomeSection {
-        title: "Made by you",
-        page: BrowsePage::Playlists,
-        rows: build_rows(
+    /// The first albums by a value, leaving out those without one.
+    fn first<'a, T: Ord>(
+        albums: &BTreeMap<Key<'a>, Album>,
+        value: impl Fn(&Key<'a>, &Album) -> Option<T>,
+    ) -> Vec<Key<'a>> {
+        let mut found: Vec<_> = albums
+            .iter()
+            .filter_map(|(key, album)| Some((std::cmp::Reverse(value(key, album)?), *key)))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.truncate(SHELF);
+        found.into_iter().map(|(_, key)| key).collect()
+    }
+    let played = first(&albums, |_, album| album.played);
+    let recent = first(&albums, |_, album| Some(album.added));
+    let rotation = first(&albums, |_, album| (album.plays > 0).then_some(album.plays));
+    // Something else than what the other shelves already show.
+    let picks = first(&albums, |key, _| {
+        (!recent.contains(key) && !played.contains(key)).then(|| {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (day, key).hash(&mut hasher);
+            hasher.finish()
+        })
+    });
+    let mut sections: Vec<HomeSection> = Vec::new();
+    let mut shown: Vec<Vec<Key>> = Vec::new();
+    for (title, page, keys) in [
+        ("Jump back in", BrowsePage::RecentlyPlayed, played),
+        ("Recently added", BrowsePage::Recent, recent),
+        ("Picked for today", BrowsePage::Albums, picks),
+        ("In your rotation", BrowsePage::MostPlayed, rotation),
+    ] {
+        // In a small collection, shelves would repeat each other.
+        let mut same = keys.clone();
+        same.sort_unstable();
+        if keys.is_empty() || shown.contains(&same) {
+            continue;
+        }
+        shown.push(same);
+        let rows = keys
+            .iter()
+            .map(|key| BrowseRow::Group {
+                title: key.0.to_owned(),
+                subtitle: key.1.to_owned(),
+                cover: albums.get(key).and_then(|album| album.cover.clone()),
+                page: BrowsePage::Album(key.0.to_owned(), key.1.to_owned()),
+                stats: GroupStats::default(),
+            })
+            .collect();
+        sections.push(HomeSection { title, page, rows });
+    }
+    let build = |page: &BrowsePage| {
+        build_rows(
             snapshot,
-            &BrowsePage::Playlists,
+            page,
             "",
             &Queue::default(),
             &Preferences::default(),
         )
-        .into_iter()
-        .take(8)
-        .collect(),
+    };
+    let mut artists = build(&BrowsePage::Artists);
+    artists.sort_by_cached_key(|row| match row {
+        BrowseRow::Group { stats, .. } => std::cmp::Reverse((stats.plays, stats.tracks)),
+        _ => std::cmp::Reverse((0, 0)),
     });
-    sections.retain(|section| !section.rows.is_empty());
+    for (title, page, mut rows) in [
+        ("Your artists", BrowsePage::Artists, artists),
+        (
+            "Made by you",
+            BrowsePage::Playlists,
+            build(&BrowsePage::Playlists),
+        ),
+    ] {
+        rows.truncate(SHELF);
+        if !rows.is_empty() {
+            sections.push(HomeSection { title, page, rows });
+        }
+    }
     sections
+}
+
+/// Days since 1970, to change the daily picks.
+fn today() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs() / (24 * 60 * 60))
 }
 
 /// Library-wide counts and shelves, computed once per snapshot instead of on every frame.
@@ -769,7 +818,7 @@ impl Overview {
                     Some((playlist.id, covers.map(PathBuf::clone)))
                 })
                 .collect(),
-            home: home_sections(snapshot),
+            home: home_sections(snapshot, today()),
         }
     }
 }

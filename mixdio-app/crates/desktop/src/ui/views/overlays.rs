@@ -420,6 +420,7 @@ impl MusicApp {
                         .on_click(cx.listener(|this, _, window, _| {
                             this.metadata = None;
                             this.lyric_editor = None;
+                            this.batch_editor = None;
                             window.remove_window();
                         }))
                         .into_any_element(),
@@ -526,6 +527,7 @@ impl MusicApp {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.metadata = None;
                             this.lyric_editor = None;
+                            this.batch_editor = None;
                             this.close_overlay(window, cx);
                             if back {
                                 this.go_back(window, cx);
@@ -817,7 +819,7 @@ impl MusicApp {
                                 .rounded_full()
                                 .px_4()
                                 .label("Edit metadata")
-                                .disabled(is_cue)
+                                .disabled(is_cue || song.is_outside())
                                 .tooltip(if is_cue {
                                     "CUE virtual tracks are defined by their .cue sheet"
                                 } else {
@@ -832,7 +834,7 @@ impl MusicApp {
                                 .small()
                                 .rounded_full()
                                 .label("Scan ReplayGain")
-                                .disabled(self.rg_progress.is_some())
+                                .disabled(self.rg_progress.is_some() || song.is_outside())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.library.cancel.store(false, Ordering::Relaxed);
                                     this.status =

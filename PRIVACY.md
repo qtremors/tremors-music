@@ -8,11 +8,13 @@ The app reads selected music folders, metadata, embedded artwork and matching `.
 
 ## Stored data
 
-Its local data directory under Windows local app data or Linux XDG local data holds `library.sqlite3`, SQLite WAL/shared-memory files, cached covers, chosen local artist/playlist images and `startup.log`. The local startup log records version, platform and diagnostic errors; it is never uploaded. Music folders shows the location; `MIXDIO_DATA_DIR` (or legacy `TREMORS_DATA_DIR`) overrides it for testing. The database stores paths, tags, lyrics, playlists, favorites, counts, preferences, queue IDs and playback position.
+Its local data directory under Windows local app data or Linux XDG local data holds `library.sqlite3`, SQLite WAL/shared-memory files, cached covers, chosen local artist/playlist images, window positions and `startup.log`. The local startup log records version, platform and diagnostic errors; it is never uploaded. Music folders shows the location; `MIXDIO_DATA_DIR` (or legacy `TREMORS_DATA_DIR`) overrides it for testing. The database stores paths, tags, lyrics, playlists, favorites, counts, preferences, queue IDs and playback position.
 
 It also keeps a listening history: for each track you listen to for more than a few seconds, its title, artist and album, when it started, how long it played, and whether it counted as a play. The Listening page, play counts, smart mixes and song radio use it on your computer only. Entries remain after a track leaves your library. Turn it off with **Settings → Playback → Remember what I play**, or erase it, along with play counts, with **Clear history**. Resetting the library also erases it.
 
 ## Desktop integration
+
+Opening a file while Mixdio runs passes its path to the running copy through a local pipe on Windows or a socket in the data directory on Linux. Files opened from outside the library are read to play them and are not added to it. The Windows installer adds Mixdio to the **Open with** list if chosen, and uninstalling removes it.
 
 Desktop media controls expose current-track metadata to Windows SMTC or the local Linux session bus. Artwork references are local file URLs; the app does not fetch remote artwork.
 

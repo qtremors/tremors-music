@@ -98,6 +98,7 @@ pub(in crate::ui) fn shortcut_list(palette: theme::StudioPalette, cx: &App) -> D
         ("Ctrl + N", "New playlist"),
         ("Ctrl + Q", "Up Next panel"),
         ("Ctrl + L", "Lyrics panel"),
+        ("Ctrl + Shift + M", "Mini player"),
         ("F11", "Fullscreen"),
         ("Ctrl + ,", "Settings"),
         ("F1 or ?", "Keyboard shortcuts"),
@@ -582,6 +583,21 @@ impl MusicApp {
                 })),
             cx,
         ))
+        .when(cfg!(windows), |card| {
+            card.child(div().h(px(1.)).bg(palette.hairline))
+                .child(setting_row(
+                    "Keep playing when closed",
+                    "Closing the window leaves Mixdio in the notification area. Quit it from the icon's menu",
+                    Switch::new("close-to-tray")
+                        .checked(self.preferences.close_to_tray)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.preferences.close_to_tray = *checked;
+                            this.persist_modes();
+                            cx.notify();
+                        })),
+                    cx,
+                ))
+        })
         .child(div().h(px(1.)).bg(palette.hairline))
         .child(setting_row(
             "Normalize with ReplayGain",

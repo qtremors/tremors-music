@@ -1,5 +1,25 @@
 # Mixdio Changelog
 
+## [0.2.3] - 2026-12-24
+
+- Added opening music from the desktop. Files, folders, CUE sheets, and M3U playlists opened with Mixdio play right away, whether or not the library has them. Their menu offers to add the folder to the library.
+- Limited Mixdio to one running copy. Opening another file plays it in the window that is already there.
+- Added a mini player with Ctrl+Shift+M or its button in the dock. It shows artwork, controls, seeking, and volume in a small window, which stays on top and remembers its place on Windows.
+- Added **Keep playing when closed** on Windows, off by default. Mixdio then stays in the notification area, with a menu to show it, open the mini player, control playback, and quit.
+- Added command line options to queue files and to play, pause, skip, or stop the running player, and playback actions to the menu of the Linux launcher.
+- Added choices to the Windows installer: a desktop shortcut, Mixdio in the **Open with** list of audio files, and a menu entry for folders. File associations stay as they are. Setup now waits for a running Mixdio to be closed.
+- Rebuilt editing the tags of several files. Fields show what the files share or which values differ, only changed fields are written, a tag can be removed from every file, and one cover can be set for all.
+- Fixed editing several files writing every shared field again, and leaving that page without a warning about unsaved changes.
+- Added Jump back in, Picked for today, and Your artists to Home, with up to 20 collections on each shelf. Their arrows now move by a whole view.
+- Described the built-in smart mixes in plain words instead of their rules.
+- Released artwork memory while the window is minimized or hidden.
+- Dropped audio files now play even if the library does not have them.
+- Fixed a disc number of 0 on MP3 files that only have a total number of discs, and dark switch knobs that were hard to see.
+- Fixed the window showing other colors and an empty library for a moment at startup.
+- Fixed a library that cannot be opened looking like an empty one. The page now says so and names the file.
+- Gave the window its own icon on Linux.
+- Gave the Windows installer Mixdio's own artwork.
+
 ## [0.2.2] - 2026-12-24
 
 - Added selection to every list and grid. Click selects, Ctrl and Shift extend, Ctrl+A takes everything, arrow keys move, Enter plays or opens, and Delete removes from playlists and the queue. A double-click anywhere on a row plays it.

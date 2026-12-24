@@ -36,17 +36,30 @@ impl MusicApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.page == page && matches!(page, Page::Metadata(_) | Page::LyricsEditor(_)) {
+        if self.page == page
+            && matches!(
+                page,
+                Page::Metadata(_) | Page::BatchMetadata(_) | Page::LyricsEditor(_)
+            )
+        {
             return;
         }
-        if matches!(self.page, Page::Metadata(_) | Page::LyricsEditor(_))
-            && self.page != page
+        if matches!(
+            self.page,
+            Page::Metadata(_) | Page::BatchMetadata(_) | Page::LyricsEditor(_)
+        ) && self.page != page
             && (self.draft_dirty() || self.metadata_busy())
         {
             if !self.metadata_busy() {
                 self.open_overlay(Overlay::DiscardEdits(page, false), window, cx);
                 cx.notify();
             }
+            return;
+        }
+        // Music opened from outside the library, or removed since, has no page of its own.
+        if !self.page_has_music(&page) {
+            self.status = format!("{} is not in your library.", self.page_title(&page));
+            cx.notify();
             return;
         }
         if self.page != page {
@@ -84,6 +97,18 @@ impl MusicApp {
         self.choose_song(song.id, cx);
     }
 
+    /// Albums and artists exist only through their tracks. Other pages may be empty.
+    fn page_has_music(&self, page: &Page) -> bool {
+        let mut songs = self.snapshot.songs.iter();
+        match page {
+            Page::Album(album, artist) => {
+                songs.any(|song| song.album == *album && song.album_artist == *artist)
+            }
+            Page::Artist(artist) => songs.any(|song| song.has_artist(artist)),
+            _ => true,
+        }
+    }
+
     fn page_exists(&self, page: &Page) -> bool {
         match page {
             Page::Playlist(id) => self.snapshot.playlists.iter().any(|p| p.id == *id),
@@ -97,8 +122,10 @@ impl MusicApp {
     }
 
     pub(in crate::ui) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.page, Page::Metadata(_) | Page::LyricsEditor(_))
-            && (self.draft_dirty() || self.metadata_busy())
+        if matches!(
+            self.page,
+            Page::Metadata(_) | Page::BatchMetadata(_) | Page::LyricsEditor(_)
+        ) && (self.draft_dirty() || self.metadata_busy())
         {
             if !self.metadata_busy()
                 && let Some(page) = self.history.iter().rev().find(|p| self.page_exists(p))
@@ -137,88 +164,12 @@ impl MusicApp {
         };
         self.selection.clear();
         self.metadata = None;
-        self.batch_metadata = None;
+        self.batch_editor = None;
         self.lyric_editor = None;
         self.metadata_error = None;
         self.lyric_error = None;
         if let Page::BatchMetadata(ids) = &page {
-            let selected: Vec<&Arc<Song>> = self
-                .snapshot
-                .songs
-                .iter()
-                .filter(|s| ids.contains(&s.id))
-                .collect();
-            let common = |f: fn(&Song) -> String| -> String {
-                let mut iter = selected.iter().map(|s| f(s));
-                let Some(first) = iter.next() else {
-                    return String::new();
-                };
-                if iter.all(|v| v == first) {
-                    first
-                } else {
-                    String::new()
-                }
-            };
-            let artist_val = common(|s| s.artist.clone());
-            let album_val = common(|s| s.album.clone());
-            let album_artist_val = common(|s| s.album_artist.clone());
-            let genre_val = common(|s| s.genre.clone());
-            let composer_val = common(|s| s.details.composer.clone());
-            let year_val = common(|s| s.year.map(|y| y.to_string()).unwrap_or_default());
-            let disc_val = common(|s| s.disc.map(|d| d.to_string()).unwrap_or_default());
-            self.batch_metadata = Some(BatchMetadataDraft {
-                song_ids: ids.clone(),
-                artist: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
-                    if !artist_val.is_empty() {
-                        i.set_value(artist_val, window, cx);
-                    }
-                    i
-                }),
-                album: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
-                    if !album_val.is_empty() {
-                        i.set_value(album_val, window, cx);
-                    }
-                    i
-                }),
-                album_artist: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
-                    if !album_artist_val.is_empty() {
-                        i.set_value(album_artist_val, window, cx);
-                    }
-                    i
-                }),
-                genre: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
-                    if !genre_val.is_empty() {
-                        i.set_value(genre_val, window, cx);
-                    }
-                    i
-                }),
-                composer: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Keep existing per track");
-                    if !composer_val.is_empty() {
-                        i.set_value(composer_val, window, cx);
-                    }
-                    i
-                }),
-                year: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("e.g. 2024");
-                    if !year_val.is_empty() {
-                        i.set_value(year_val, window, cx);
-                    }
-                    i
-                }),
-                disc: cx.new(|cx| {
-                    let mut i = InputState::new(window, cx).placeholder("Disc #");
-                    if !disc_val.is_empty() {
-                        i.set_value(disc_val, window, cx);
-                    }
-                    i
-                }),
-                disc_total: cx.new(|cx| InputState::new(window, cx).placeholder("Total discs")),
-            });
+            self.open_batch_editor(ids, window, cx);
         }
         self.page = page;
         self.page_revision += 1;
@@ -297,7 +248,9 @@ impl MusicApp {
         } else if let Some(Overlay::RenamePlaylist(id)) = self.overlay {
             self.send_library(LibraryCommand::RenamePlaylist(id, name));
         } else if matches!(self.overlay, Some(Overlay::SaveQueue)) {
-            let songs = self.queue.ordered().iter().map(|song| song.id).collect();
+            let Some(songs) = self.library_ids(&self.queue.ordered()) else {
+                return;
+            };
             self.status = format!("Saved the queue as {name}.");
             self.send_library(LibraryCommand::CreatePlaylistWith {
                 name,
@@ -342,7 +295,7 @@ impl MusicApp {
         match page {
             Page::LyricsEditor(_) => "Edit local lyrics".into(),
             Page::Metadata(_) => "Edit metadata".into(),
-            Page::BatchMetadata(ids) => format!("Batch edit {} tracks", ids.len()),
+            Page::BatchMetadata(_) => "Edit tags together".into(),
             Page::RecentlyPlayed => "Recently played".into(),
             Page::Home => "Home".into(),
             Page::Library => "Songs".into(),

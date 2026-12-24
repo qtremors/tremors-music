@@ -9,13 +9,21 @@ const POLL_ACTIVE: Duration = Duration::from_millis(100);
 const POLL_IDLE: Duration = Duration::from_millis(300);
 
 impl MusicApp {
-    pub(in crate::ui) fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(in crate::ui) fn new(
+        paths: AppPaths,
+        requests: Option<mpsc::Receiver<crate::launch::Request>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let view = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             view.update(cx, |this, cx| {
                 if this.metadata_busy() {
                     this.status = "Finish saving your edits before closing.".into();
                     cx.notify();
+                    false
+                } else if this.closes_to_tray() {
+                    crate::native::hide(window);
                     false
                 } else if this.draft_dirty() {
                     this.open_overlay(Overlay::CloseUnsaved, window, cx);
@@ -27,6 +35,7 @@ impl MusicApp {
             .unwrap_or(true)
         });
         let (media, media_rx) = crate::media::open(window);
+        let preferences = mixdio_core::library::saved_preferences(&paths.database);
         let library = service::spawn(paths.clone());
         let audio = audio::spawn();
         let search = cx.new(|cx| {
@@ -73,7 +82,10 @@ impl MusicApp {
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change)
-                    && !matches!(this.page, Page::Metadata(_) | Page::LyricsEditor(_))
+                    && !matches!(
+                        this.page,
+                        Page::Metadata(_) | Page::BatchMetadata(_) | Page::LyricsEditor(_)
+                    )
                 {
                     let query = state.read(cx).value().to_string();
                     if query == this.query {
@@ -116,6 +128,14 @@ impl MusicApp {
             cx.observe_window_bounds(window, |this, window, _| {
                 if let Some(placement) = window_state::Placement::of(window.window_bounds()) {
                     this.placement = Some(placement);
+                }
+            }),
+            cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.resting = !window.is_visible();
+                if this.resting {
+                    this.rest(window, cx);
+                } else {
+                    cx.notify();
                 }
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -176,9 +196,13 @@ impl MusicApp {
             let mut interval = POLL_ACTIVE;
             loop {
                 cx.background_executor().timer(interval).await;
-                let Ok(next) = this.update_in(cx, |this, window, cx| {
-                    this.poll(window, cx);
-                    this.poll_interval(window)
+                // Always with the main window. `update_in` would pick the one the app was last
+                // drawn in, which may be the mini player, and stop once that has closed.
+                let Ok(Ok(next)) = cx.update(|window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.poll(window, cx);
+                        this.poll_interval(cx)
+                    })
                 }) else {
                     break;
                 };
@@ -188,13 +212,20 @@ impl MusicApp {
         .detach();
         #[cfg(any(windows, target_os = "linux"))]
         let output_devices = audio::output::list_output_devices();
-        Self {
+        let mut app = Self {
             panels: panels::Panels::new(cx),
             cells: panels::Cells::default(),
             backup_review: None,
+            opening: opening::Opening::new(requests),
+            main_window: window.window_handle(),
+            mini: None,
+            mini_placement: None,
+            resting: false,
+            #[cfg(windows)]
+            tray: None,
             selection: Default::default(),
             metadata: None,
-            batch_metadata: None,
+            batch_editor: None,
             lyric_editor: None,
             file_tx,
             file_rx,
@@ -220,7 +251,7 @@ impl MusicApp {
             snapshot: Arc::new(Snapshot::default()),
             snapshot_revision: 0,
             initialized: false,
-            preferences: Preferences::default(),
+            preferences,
             loaded: false,
             page: Page::Home,
             rows: Vec::new(),
@@ -266,6 +297,7 @@ impl MusicApp {
             status: "Loading your library…".into(),
             status_seen: (String::new(), Instant::now()),
             status_error: None,
+            library_failed: false,
             warnings: Vec::new(),
             metadata_error: None,
             lyric_error: None,
@@ -300,7 +332,9 @@ impl MusicApp {
             media,
             media_rx,
             media_revision: None,
-        }
+        };
+        app.apply_theme(window, cx);
+        app
     }
 
     fn enter_results(
@@ -331,23 +365,72 @@ impl MusicApp {
         }
     }
 
-    /// Clear finished notices after a while. Errors, warnings, and running work stay until they
-    /// are dismissed or replaced.
-    /// Poll less often while nothing plays or loads and another window is in use.
-    fn poll_interval(&self, window: &Window) -> Duration {
+    /// The next request from media keys, the desktop's player controls, or the tray.
+    fn desktop_event(&self) -> Option<crate::media::Event> {
+        #[cfg(windows)]
+        if let Some(event) = self.tray.as_ref().and_then(crate::native::Tray::event) {
+            return Some(event);
+        }
+        self.media_rx.try_recv().ok()
+    }
+
+    fn closes_to_tray(&self) -> bool {
+        #[cfg(windows)]
+        return self.tray.is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
+    #[cfg(not(windows))]
+    fn sync_tray(&mut self) {}
+
+    /// Show the icon while it is wanted, with the playing track as its name.
+    #[cfg(windows)]
+    fn sync_tray(&mut self) {
+        if !self.preferences.close_to_tray {
+            self.tray = None;
+            return;
+        }
+        if self.tray.is_none() {
+            match crate::native::Tray::new() {
+                Ok(tray) => self.tray = Some(tray),
+                Err(error) => {
+                    log::error!("Could not show an icon in the notification area: {error}");
+                    self.status = "Could not show an icon in the notification area.".into();
+                    self.preferences.close_to_tray = false;
+                }
+            }
+        }
+        if let Some(tray) = &self.tray {
+            let track = self.queue.current().map(|song| {
+                if song.artist.is_empty() {
+                    song.title.clone()
+                } else {
+                    format!("{} — {}", song.title, song.artist)
+                }
+            });
+            tray.set(track.as_deref(), self.is_playing);
+        }
+    }
+
+    /// Poll less often while nothing plays or loads and another app is in use.
+    fn poll_interval(&self, cx: &App) -> Duration {
         let busy = self.is_playing
             || self.loading
             || self.scanning
             || self.rg_progress.is_some()
             || self.sleep_timer.is_some()
+            || self.opening.busy()
             || !self.initialized;
-        if busy || window.is_window_active() {
+        if busy || cx.active_window().is_some() {
             POLL_ACTIVE
         } else {
             POLL_IDLE
         }
     }
 
+    /// Clear finished notices after a while. Errors, warnings, and running work stay until they
+    /// are dismissed or replaced.
     fn expire_status(&mut self) -> bool {
         if self.status_seen.0 != self.status {
             self.status_seen = (self.status.clone(), Instant::now());
@@ -540,6 +623,7 @@ impl MusicApp {
                 LibraryEvent::Error(message) => {
                     self.rg_progress = None;
                     self.audio_edit_pending = false;
+                    self.library_failed = !self.initialized;
                     self.status = message.clone();
                     self.status_error = Some(message);
                     self.scanning = false;
@@ -693,7 +777,8 @@ impl MusicApp {
                 self.scanning = true;
             }
         }
-        while let Ok(event) = self.media_rx.try_recv() {
+        changed |= self.receive_requests(window, cx);
+        while let Some(event) = self.desktop_event() {
             use crate::media::Event;
             match event {
                 Event::Toggle => self.toggle(),
@@ -716,20 +801,21 @@ impl MusicApp {
                     self.sync_preload();
                     self.persist_modes();
                 }
-                Event::Raise => {
-                    window.activate_window();
-                    cx.activate(true);
+                Event::Raise => self.bring_forward(window, cx),
+                Event::Mini => {
+                    if self.mini.is_none() {
+                        self.enter_mini_player(window, cx);
+                    }
                 }
                 Event::Quit => {
                     if self.metadata_busy() {
                         self.status = "Finish saving your edits before closing.".into();
-                        window.activate_window();
-                        cx.activate(true);
+                        self.bring_forward(window, cx);
                     } else if self.draft_dirty() {
                         self.open_overlay(Overlay::CloseUnsaved, window, cx);
-                        window.activate_window();
-                        cx.activate(true);
+                        self.bring_forward(window, cx);
                     } else {
+                        self.leave_mini_player(window, cx);
                         window.remove_window();
                     }
                 }
@@ -738,6 +824,7 @@ impl MusicApp {
             self.queue_changed();
             changed = true;
         }
+        self.sync_tray();
         let song = self.queue.current().map(Arc::as_ref);
         let revision = song.map(crate::media::revision);
         if let Some(media) = &mut self.media {

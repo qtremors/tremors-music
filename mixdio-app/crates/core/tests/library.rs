@@ -486,3 +486,25 @@ fn a_failed_save_stops_the_scan() {
     assert!(result.is_err());
     assert_eq!(saves, 1);
 }
+
+#[test]
+fn saved_preferences_are_read_without_touching_the_library() {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("library.sqlite3");
+    let read = mixdio_core::library::saved_preferences;
+    assert!(!read(&database).light_theme);
+    assert!(!database.exists(), "looking must not create a library");
+
+    let mut library = Library::open(&database).unwrap();
+    let preferences = Preferences {
+        light_theme: true,
+        ..Default::default()
+    };
+    library.save_preferences(&preferences).unwrap();
+    assert!(read(&database).light_theme, "also while it is open");
+    drop(library);
+    assert!(read(&database).light_theme);
+
+    std::fs::write(&database, "not a database").unwrap();
+    assert!(!read(&database).light_theme);
+}

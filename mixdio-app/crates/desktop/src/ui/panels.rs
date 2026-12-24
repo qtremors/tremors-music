@@ -131,8 +131,30 @@ impl Panels {
 }
 
 impl MusicApp {
+    /// Give back the memory of artwork while the window is minimized or hidden.
+    pub(in crate::ui) fn rest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panels = &self.panels;
+        let all = [
+            &panels.sidebar,
+            &panels.page,
+            &panels.drawer,
+            &panels.dock,
+            &panels.fullscreen,
+        ];
+        panels.hide(&all, cx);
+        self.clear_cells(cx);
+        covers::end_frames(cx.entity_id(), cx);
+        covers::release_idle(window, cx);
+        // The last frame still refers to that artwork, so it must not be shown again.
+        cx.notify();
+    }
+
     /// Redraw only what shows the playback position.
     pub(in crate::ui) fn position_moved(&self, lyrics: bool, cx: &mut Context<Self>) {
+        self.mini_moved(cx);
+        if self.resting {
+            return;
+        }
         let mut repaint = |panel: &Entity<Panel>| panel.update(cx, |_, cx| cx.notify());
         if self.immersive {
             repaint(&self.panels.fullscreen);

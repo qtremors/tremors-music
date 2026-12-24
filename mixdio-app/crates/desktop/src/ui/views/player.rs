@@ -16,7 +16,7 @@ pub(in crate::ui) fn favorite_icon(favorite: bool, cx: &App) -> Icon {
 }
 
 impl MusicApp {
-    fn playback_disabled(&self) -> bool {
+    pub(in crate::ui) fn playback_disabled(&self) -> bool {
         self.queue.current().is_none() || self.metadata_busy()
     }
 
@@ -97,6 +97,7 @@ impl MusicApp {
             .accessibility_label(label)
             .toggled(favorite)
             .tooltip(label)
+            .disabled(song.is_outside())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.send_library(LibraryCommand::Favorite(song_id));
                 cx.notify();
@@ -278,7 +279,7 @@ impl MusicApp {
             )
     }
 
-    pub(in crate::ui) fn volume_controls(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::ui) fn mute_button(&self, cx: &mut Context<Self>) -> Button {
         let volume = self.preferences.volume;
         let icon = match volume {
             _ if self.muted => IconName::VolumeX,
@@ -288,34 +289,45 @@ impl MusicApp {
             _ => IconName::Volume2,
         };
         let label = if self.muted { "Unmute" } else { "Mute" };
+        Button::new("mute")
+            .ghost()
+            .small()
+            .rounded_full()
+            .icon(Icon::new(icon).size_4())
+            .accessibility_label(label)
+            .tooltip(format!(
+                "Volume {:.0}% · {label} with Ctrl+M",
+                volume * 100.
+            ))
+            .on_click(cx.listener(|this, _, _, cx| this.mute(cx)))
+    }
+
+    pub(in crate::ui) fn wheel_volume(
+        &mut self,
+        event: &ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // One notch of a wheel is 5%, and a touchpad moves in proportion.
+        const NOTCH: f32 = 48.;
+        let moved = f32::from(event.delta.pixel_delta(px(NOTCH / 3.)).y);
+        if moved != 0. {
+            let step = (moved / NOTCH * 0.05).clamp(-0.1, 0.1);
+            self.set_volume(self.preferences.volume + step, window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    pub(in crate::ui) fn volume_controls(&self, width: f32, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_1()
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
-                // One notch of a wheel is 5%, and a touchpad moves in proportion.
-                const NOTCH: f32 = 48.;
-                let moved = f32::from(event.delta.pixel_delta(px(NOTCH / 3.)).y);
-                if moved != 0. {
-                    let step = (moved / NOTCH * 0.05).clamp(-0.1, 0.1);
-                    this.set_volume(this.preferences.volume + step, window, cx);
-                }
-                cx.stop_propagation();
+                this.wheel_volume(event, window, cx)
             }))
-            .child(
-                Button::new("mute")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .icon(Icon::new(icon).size_4())
-                    .accessibility_label(label)
-                    .tooltip(format!(
-                        "Volume {:.0}% · {label} with Ctrl+M",
-                        volume * 100.
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
-            )
+            .child(self.mute_button(cx))
             .child(
                 div()
                     .w(px(width))
@@ -585,6 +597,18 @@ impl MusicApp {
             )
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(palette.hairline))
             .child(self.volume_controls(if narrow { 60. } else { 84. }, cx))
+            .child(
+                Button::new("mini-player")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .icon(Icon::new(IconName::PictureInPicture2).size_4())
+                    .accessibility_label("Mini player")
+                    .tooltip("Mini player · Ctrl+Shift+M")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.enter_mini_player(window, cx)),
+                    ),
+            )
             .child(
                 Button::new("fullscreen-player")
                     .ghost()

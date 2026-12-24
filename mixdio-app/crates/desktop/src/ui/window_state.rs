@@ -8,6 +8,7 @@ use super::*;
 use std::path::Path;
 
 const FILE: &str = "window.txt";
+const MINI_FILE: &str = "mini-window.txt";
 const DEFAULT: (f32, f32) = (1200., 800.);
 pub(super) const MINIMUM: (f32, f32) = (980., 640.);
 /// Enough of the title bar to grab the window with.
@@ -67,6 +68,15 @@ impl Placement {
     }
 
     pub fn save(&self, folder: &Path) -> std::io::Result<()> {
+        self.save_as(&folder.join(FILE))
+    }
+
+    /// Remember the place of the mini player. Its size never changes.
+    pub fn save_mini(&self, folder: &Path) -> std::io::Result<()> {
+        self.save_as(&folder.join(MINI_FILE))
+    }
+
+    fn save_as(&self, file: &Path) -> std::io::Result<()> {
         let text = format!(
             "{} {} {} {} {}",
             self.x,
@@ -75,12 +85,31 @@ impl Placement {
             self.height,
             u8::from(self.maximized)
         );
-        std::fs::write(folder.join(FILE), text)
+        std::fs::write(file, text)
     }
 }
 
-/// The last placement if a screen still shows it, otherwise the middle of the main screen.
-pub(super) fn initial_bounds(folder: &Path, cx: &App) -> WindowBounds {
+/// What lets a desktop tell that windows belong to this app, and draw its icon on them. Windows
+/// takes both from the program itself.
+pub(super) fn identity() -> WindowOptions {
+    #[cfg(not(windows))]
+    let icon = image::load_from_memory(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../assets/Mixdio-128.png"
+    )))
+    .ok()
+    .map(|icon| Arc::new(icon.into_rgba8()));
+    #[cfg(windows)]
+    let icon = None;
+    WindowOptions {
+        app_id: Some("mixdio".into()),
+        icon,
+        ..Default::default()
+    }
+}
+
+/// A placement saved earlier, if a screen still shows it.
+fn saved(file: &Path, cx: &App) -> Option<Placement> {
     let screens: Vec<_> = cx
         .displays()
         .iter()
@@ -94,10 +123,39 @@ pub(super) fn initial_bounds(folder: &Path, cx: &App) -> WindowBounds {
             )
         })
         .collect();
-    let saved = std::fs::read_to_string(folder.join(FILE))
+    std::fs::read_to_string(file)
         .ok()
         .and_then(|text| Placement::parse(&text))
-        .filter(|placement| !cfg!(windows) || placement.reachable(&screens));
+        .filter(|placement| !cfg!(windows) || placement.reachable(&screens))
+}
+
+/// Where the mini player was, or the bottom right corner of the main screen.
+pub(super) fn mini_bounds(
+    folder: &Path,
+    size: Size<Pixels>,
+    margin: Pixels,
+    cx: &App,
+) -> Bounds<Pixels> {
+    let saved = cfg!(windows)
+        .then(|| saved(&folder.join(MINI_FILE), cx))
+        .flatten();
+    let origin = match (saved, cx.primary_display()) {
+        (Some(saved), _) => point(px(saved.x), px(saved.y)),
+        (None, Some(display)) => {
+            let corner = display.visible_bounds().bottom_right();
+            point(
+                corner.x - size.width - margin,
+                corner.y - size.height - margin,
+            )
+        }
+        (None, None) => Default::default(),
+    };
+    Bounds::new(origin, size)
+}
+
+/// The last placement if a screen still shows it, otherwise the middle of the main screen.
+pub(super) fn initial_bounds(folder: &Path, cx: &App) -> WindowBounds {
+    let saved = saved(&folder.join(FILE), cx);
     let Some(saved) = saved else {
         let size = size(px(DEFAULT.0), px(DEFAULT.1));
         return WindowBounds::Windowed(Bounds::centered(None, size, cx));

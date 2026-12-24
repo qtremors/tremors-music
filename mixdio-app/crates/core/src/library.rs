@@ -142,6 +142,18 @@ fn read_json_setting<T: serde::de::DeserializeOwned + Default>(
         .unwrap_or_default())
 }
 
+/// The saved preferences, read before the library is open so that the window looks right from its
+/// first frame. Falls back to the defaults, and never creates or changes the database.
+pub fn saved_preferences(database: &Path) -> Preferences {
+    let read = || -> Result<Preferences> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE;
+        let connection = Connection::open_with_flags(database, flags)?;
+        connection.busy_timeout(Duration::from_millis(50))?;
+        read_json_setting(&connection, "preferences")
+    };
+    read().unwrap_or_default()
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         let mut connection =

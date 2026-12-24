@@ -682,6 +682,63 @@ impl MusicApp {
     }
 }
 
+impl MusicApp {
+    /// Keyboard control of playback, which works in the main window and the mini player.
+    pub(in crate::ui) fn playback_actions<E: InteractiveElement>(
+        element: E,
+        cx: &mut Context<Self>,
+    ) -> E {
+        element
+            .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| this.toggle_shuffle(cx)))
+            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
+            .on_action(cx.listener(|this, _: &FavoriteCurrent, _, cx| {
+                if let Some(song) = this.queue.current().cloned()
+                    && let Some(ids) = this.library_ids(&[song])
+                {
+                    for id in ids {
+                        this.send_library(LibraryCommand::Favorite(id));
+                    }
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
+                this.toggle();
+                this.queue_changed();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
+                this.next();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| {
+                this.previous();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
+                let next = (this.preferences.volume + 0.05).min(1.);
+                this.set_volume(next, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
+                let next = (this.preferences.volume - 0.05).max(0.);
+                this.set_volume(next, window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Mute, _, cx| this.mute(cx)))
+            .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
+                this.seek_to((this.position + 10.).min(this.duration));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SeekBackward, _, cx| {
+                this.seek_to((this.position - 10.).max(0.));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &MiniPlayerMode, window, cx| {
+                this.toggle_mini_player(window, cx)
+            }))
+    }
+}
+
 impl Render for MusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.right_drawer != Some(RightDrawer::Queue) {
@@ -708,7 +765,7 @@ impl Render for MusicApp {
             self.render_workspace(window, cx)
         };
 
-        div()
+        Self::playback_actions(div(), cx)
             .size_full()
             .relative()
             .flex()
@@ -809,14 +866,6 @@ impl Render for MusicApp {
             )
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
             .on_action(cx.listener(|this, _: &FilterPage, window, cx| this.open_filter(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| this.toggle_shuffle(cx)))
-            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
-            .on_action(cx.listener(|this, _: &FavoriteCurrent, _, cx| {
-                if let Some(id) = this.queue.current().map(|song| song.id) {
-                    this.send_library(LibraryCommand::Favorite(id));
-                    cx.notify();
-                }
-            }))
             .on_action(
                 cx.listener(|this, _: &NewPlaylist, window, cx| this.new_playlist(window, cx)),
             )
@@ -824,19 +873,6 @@ impl Render for MusicApp {
                 this.navigate(Page::Settings, window, cx)
             }))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
-            .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
-                this.toggle();
-                this.queue_changed();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
-                this.next();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| {
-                this.previous();
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 if !matches!(
                     this.page,
@@ -844,25 +880,6 @@ impl Render for MusicApp {
                 ) {
                     this.search.update(cx, |input, cx| input.focus(window, cx));
                 }
-            }))
-            .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
-                let next = (this.preferences.volume + 0.05).min(1.);
-                this.set_volume(next, window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
-                let next = (this.preferences.volume - 0.05).max(0.);
-                this.set_volume(next, window, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &Mute, _, cx| this.mute(cx)))
-            .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
-                this.seek_to((this.position + 10.).min(this.duration));
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &SeekBackward, _, cx| {
-                this.seek_to((this.position - 10.).max(0.));
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowQueue, _, cx| {
                 this.right_drawer = if this.right_drawer == Some(RightDrawer::Queue) {

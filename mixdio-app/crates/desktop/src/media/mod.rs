@@ -32,6 +32,9 @@ pub enum Event {
     SetShuffle(bool),
     SetRepeat(RepeatMode),
     Raise,
+    /// Switch to the mini player.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Mini,
     Quit,
 }
 

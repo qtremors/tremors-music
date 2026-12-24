@@ -240,6 +240,9 @@ impl MusicApp {
             theme.colors.slider_thumb = white;
             theme.tokens.slider_bar = primary.into();
             theme.tokens.slider_thumb = white.into();
+            // The page color would leave a black knob on a dark switch.
+            theme.colors.switch_thumb = white;
+            theme.tokens.switch_thumb = white.into();
         });
         cx.notify();
     }

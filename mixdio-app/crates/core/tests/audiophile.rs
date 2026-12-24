@@ -290,3 +290,63 @@ fn smart_playlist_queries_filter_hires_and_formats() {
     assert!(!matches_query(&cd_song, "hires:true"));
     assert!(matches_query(&cd_song, "lossless:true rg:missing"));
 }
+
+#[test]
+fn changing_tags_together_leaves_every_other_tag_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for name in [
+        "tone.flac",
+        "tone.mp3",
+        "tone.ogg",
+        "tone.wav",
+        "tone-aac.m4a",
+    ] {
+        let fixture = fixtures.join(name);
+        let file = dir.path().join(name);
+        std::fs::copy(&fixture, &file).unwrap();
+        let all = BatchMetadataPatch {
+            artist: Some("Alice".into()),
+            album: Some("Box".into()),
+            album_artist: Some("Ensemble; Guests".into()),
+            genre: Some("Jazz".into()),
+            composer: Some("Bob".into()),
+            year: Some("2021".into()),
+            disc: Some("2".into()),
+            disc_total: Some("3".into()),
+            ..Default::default()
+        };
+        apply_batch_patch(&file, &all, dir.path()).unwrap();
+        let before = scanner::read_song(&file, dir.path()).unwrap();
+        assert_eq!(before.disc, Some(2), "{name}");
+        assert_eq!(before.album_artist, "Ensemble; Guests", "{name}");
+
+        let genre = BatchMetadataPatch {
+            genre: Some("Folk; Live".into()),
+            ..Default::default()
+        };
+        apply_batch_patch(&file, &genre, dir.path()).unwrap();
+        let after = scanner::read_song(&file, dir.path()).unwrap();
+        assert_eq!(after.genre, "Folk; Live", "{name}");
+        assert_eq!(after.title, before.title, "{name}");
+        assert_eq!(after.artist, before.artist, "{name}");
+        assert_eq!(after.album, before.album, "{name}");
+        assert_eq!(after.album_artist, before.album_artist, "{name}");
+        assert_eq!(after.disc, before.disc, "{name}");
+        assert_eq!(after.track, before.track, "{name}");
+        assert_eq!(after.year, before.year, "{name}");
+        assert_eq!(after.details.composer, "Bob", "{name}");
+
+        // An empty value removes the tag.
+        let cleared = BatchMetadataPatch {
+            composer: Some(String::new()),
+            disc: Some(String::new()),
+            ..Default::default()
+        };
+        apply_batch_patch(&file, &cleared, dir.path()).unwrap();
+        let after = scanner::read_song(&file, dir.path()).unwrap();
+        assert_eq!(after.details.composer, "", "{name}");
+        assert_eq!(after.disc, None, "{name}");
+        assert_eq!(after.genre, "Folk; Live", "{name}");
+    }
+}

@@ -37,7 +37,7 @@ impl MusicApp {
             return self.render_metadata(cx);
         }
         if matches!(self.page, Page::BatchMetadata(_)) {
-            return self.render_batch_metadata(cx);
+            return self.render_batch_editor(cx);
         }
         if self.page == Page::Settings {
             return self.render_settings(cx);
@@ -48,7 +48,25 @@ impl MusicApp {
         if self.page == Page::Folders {
             return self.render_folders(cx);
         }
-        if self.page == Page::Listening && self.initialized {
+        // Nothing is known yet, so do not call the library empty.
+        if !self.initialized {
+            if !self.library_failed {
+                return div().flex_1().into_any_element();
+            }
+            let description = format!(
+                "Your music files are not affected. The library is kept in {}. \
+                 Close Mixdio and restart it, or put a copy of that file back.",
+                self.paths.database.display()
+            );
+            return self.render_empty(
+                "Your library could not be opened",
+                &description,
+                IconName::TriangleAlert,
+                false,
+                cx,
+            );
+        }
+        if self.page == Page::Listening {
             return self.render_listening(window, cx);
         }
         if self.snapshot.songs.is_empty()

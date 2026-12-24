@@ -4,6 +4,7 @@
 //! Windows system media controls.
 
 use super::{Event, Playback, Track};
+use crate::native;
 use gpui_kit::Window;
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
@@ -49,14 +50,8 @@ fn event(event: MediaControlEvent) -> Option<Event> {
 }
 
 pub fn open(window: &Window) -> (Option<Controls>, Receiver<Event>) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let (tx, rx) = mpsc::channel();
-    let hwnd = HasWindowHandle::window_handle(window)
-        .ok()
-        .and_then(|handle| match handle.as_raw() {
-            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
-            _ => None,
-        });
+    let hwnd = native::handle(window);
     let controls = (|| -> Result<_, souvlaki::Error> {
         let mut controls = MediaControls::new(PlatformConfig {
             display_name: "Mixdio",

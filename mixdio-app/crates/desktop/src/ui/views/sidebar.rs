@@ -282,7 +282,9 @@ impl MusicApp {
 
         let total_songs = self.snapshot.songs.len();
         let lossless_count = self.snapshot.overview.lossless;
-        let footer_text = if total_songs == 0 {
+        let footer_text = if !self.initialized {
+            "Offline".into()
+        } else if total_songs == 0 {
             "Offline · No tracks yet".into()
         } else if lossless_count > 0 {
             format!(
