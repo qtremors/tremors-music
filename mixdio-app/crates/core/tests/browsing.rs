@@ -288,7 +288,7 @@ fn group_titles(rows: &[BrowseRow]) -> Vec<String> {
     rows.iter()
         .filter_map(|row| match row {
             BrowseRow::Group { title, .. } => Some(title.clone()),
-            BrowseRow::Song { .. } => None,
+            _ => None,
         })
         .collect()
 }
@@ -434,7 +434,7 @@ fn every_page_keeps_all_of_its_entries_in_every_order() {
             .iter()
             .filter_map(|row| match row {
                 BrowseRow::Song { entry, .. } => *entry,
-                BrowseRow::Group { .. } => None,
+                _ => None,
             })
             .collect()
     };
@@ -500,4 +500,140 @@ fn orders_saved_by_older_versions_carry_over() {
     // Once saved in the new form, the old values no longer apply.
     let saved = serde_json::to_string(&preferences).unwrap();
     assert!(!saved.contains("album_sort"));
+}
+
+#[test]
+fn search_finds_every_kind_of_collection_under_its_own_heading() {
+    use mixdio_core::{browsing::add_headings, model::Playlist, views::SortKey};
+    let snapshot = Snapshot {
+        songs: shared([
+            Song {
+                genre: "Night music".into(),
+                artist: "Night owls".into(),
+                ..song(1, "Night drive", "Night owls")
+            },
+            song(2, "Morning", "Other"),
+        ]),
+        playlists: vec![Playlist {
+            id: 7,
+            name: "Late night".into(),
+            entries: Vec::new(),
+        }],
+        ..Default::default()
+    };
+    let found = rows(&snapshot, &BrowsePage::Search, "night", &Queue::default());
+    let titled = add_headings(found, &BrowsePage::Search, SortKey::Default);
+    let headings: Vec<_> = titled
+        .iter()
+        .filter_map(|row| match row {
+            BrowseRow::Heading(title) => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        ["Artists", "Albums", "Playlists", "Genres", "Songs"]
+    );
+    // Headings never count as tracks.
+    assert_eq!(visible_songs(&titled).len(), 1);
+    assert_eq!(song_index(&titled, titled.len() - 1), Some(0));
+}
+
+#[test]
+fn only_albums_with_several_discs_title_them() {
+    use mixdio_core::{browsing::add_headings, views::SortKey};
+    let page = BrowsePage::Album("Box".into(), String::new());
+    let track = |id: i64, disc| Song {
+        album: "Box".into(),
+        album_artist: String::new(),
+        disc,
+        track: Some(id as u32),
+        ..song(id, "Track", "Artist")
+    };
+    let titled = |songs: Vec<Song>, sort| {
+        let snapshot = Snapshot {
+            songs: shared(songs),
+            ..Default::default()
+        };
+        let found = rows(&snapshot, &page, "", &Queue::default());
+        add_headings(found, &page, sort)
+            .iter()
+            .map(|row| matches!(row, BrowseRow::Heading(_)))
+            .collect::<Vec<_>>()
+    };
+    let discs = vec![track(1, Some(1)), track(2, Some(2)), track(3, Some(2))];
+    assert_eq!(
+        titled(discs.clone(), SortKey::Default),
+        [true, false, true, false, false]
+    );
+    assert_eq!(titled(discs, SortKey::Title), [false; 3]);
+    assert_eq!(
+        titled(vec![track(1, None), track(2, Some(1))], SortKey::Default),
+        [false; 2]
+    );
+}
+
+#[test]
+fn artist_links_lead_to_a_page_that_lists_the_track() {
+    use mixdio_core::browsing::artist_page;
+    let shared_credit = Song {
+        artist: "First; Second".into(),
+        album_artist: "First; Second".into(),
+        ..song(1, "Duet", "First; Second")
+    };
+    let snapshot = Snapshot {
+        songs: shared([shared_credit.clone()]),
+        ..Default::default()
+    };
+    let page = artist_page(&shared_credit);
+    assert_eq!(page, BrowsePage::Artist("First".into()));
+    assert_eq!(rows(&snapshot, &page, "", &Queue::default()).len(), 1);
+    let untagged = Song::default();
+    assert_eq!(
+        artist_page(&untagged),
+        BrowsePage::Artist("Unknown Artist".into())
+    );
+}
+
+#[test]
+fn playlists_are_listed_in_the_order_they_were_created() {
+    let playlist = |id: i64, name: &str| Playlist {
+        id,
+        name: name.into(),
+        entries: Vec::new(),
+    };
+    let snapshot = Snapshot {
+        // The library hands them over by name.
+        playlists: vec![
+            playlist(9, "Alpha"),
+            playlist(2, "Beta"),
+            playlist(5, "Gamma"),
+        ],
+        ..Default::default()
+    };
+    let listed = |sort, descending| -> Vec<String> {
+        let mut preferences = Preferences::default();
+        let view = PageView {
+            sort,
+            descending,
+            ..ViewKind::Playlists.default_view()
+        };
+        preferences.views.set(ViewKind::Playlists, view);
+        build_rows(
+            &snapshot,
+            &BrowsePage::Playlists,
+            "",
+            &Queue::default(),
+            &preferences,
+        )
+        .into_iter()
+        .map(|row| match row {
+            BrowseRow::Group { title, .. } => title,
+            _ => unreachable!(),
+        })
+        .collect()
+    };
+    assert_eq!(listed(SortKey::Default, false), ["Beta", "Gamma", "Alpha"]);
+    assert_eq!(listed(SortKey::Default, true), ["Alpha", "Gamma", "Beta"]);
+    assert_eq!(listed(SortKey::Title, false), ["Alpha", "Beta", "Gamma"]);
 }

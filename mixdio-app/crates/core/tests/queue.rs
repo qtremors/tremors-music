@@ -109,3 +109,39 @@ fn preloading_peeks_without_advancing_the_queue() {
         }
     }
 }
+
+fn ids(queue: &Queue) -> Vec<i64> {
+    queue.ordered().iter().map(|song| song.id).collect()
+}
+
+fn shared(ids: &[i64]) -> Vec<std::sync::Arc<Song>> {
+    ids.iter().map(|id| song(*id).into()).collect()
+}
+
+#[test]
+fn several_tracks_queued_next_keep_their_order() {
+    let mut q = Queue::default();
+    q.play_all_next(shared(&[1, 2]));
+    assert_eq!(ids(&q), [1, 2]);
+    q.select(0);
+    q.play_all_next(shared(&[5, 6, 7]));
+    assert_eq!(ids(&q), [1, 5, 6, 7, 2]);
+    assert_eq!(q.current().unwrap().id, 1);
+}
+
+#[test]
+fn tracks_dropped_into_the_queue_land_together_without_moving_the_current_one() {
+    for shuffle in [false, true] {
+        let mut q = Queue::default();
+        q.replace(vec![song(1), song(2), song(3)], 1);
+        q.set_shuffle(shuffle);
+        let current = q.current().unwrap().id;
+        let end = q.len();
+        q.insert_at(end - 1, shared(&[8, 9]));
+        assert_eq!(ids(&q)[end - 1..end + 1], [8, 9]);
+        assert_eq!(q.current().unwrap().id, current);
+        assert_eq!(q.len(), 5);
+        q.insert_at(99, shared(&[10]));
+        assert_eq!(ids(&q).last(), Some(&10));
+    }
+}

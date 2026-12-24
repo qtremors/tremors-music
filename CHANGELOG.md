@@ -1,5 +1,25 @@
 # Mixdio Changelog
 
+## [0.2.2] - 2026-12-24
+
+- Added selection to every list and grid. Click selects, Ctrl and Shift extend, Ctrl+A takes everything, arrow keys move, Enter plays or opens, and Delete removes from playlists and the queue. A double-click anywhere on a row plays it.
+- Added a bar for the selection above the dock with play, play next, queue, playlist, favorite, and remove.
+- Added menus to albums, artists, genres, playlists, smart mixes, and folders, on covers, rows, the sidebar, and their own pages. Track menus work by right-click everywhere, including the dock and Up Next, and link to each artist of a track.
+- Added dragging. Tracks and collections can be dropped on playlists and into the queue, playlists and the queue can be reordered, and folders, audio files, and playlist files can be dropped on the window.
+- Added a dialog for adding to playlists that filters, creates, and shows where tracks already are.
+- Added a filter for the current page with Ctrl+F, separate from searching the library. F11 alone now opens fullscreen.
+- Added a Forward button, mouse side buttons, and Alt+Right. Going back also restores the filter.
+- Added Recently added to the sidebar, made its playlist and mix sections fold, and made it reachable with the keyboard.
+- Made the title and artist in the dock open the album and artist. The volume responds to the mouse wheel and shows its level, and the time can count down.
+- Playing rows can pause, the window title names the track, and Play with an empty queue starts the current page.
+- Added removal buttons and dragging to Up Next.
+- Added disc headings to albums with several discs, and headings to search results, which now also find playlists and genres.
+- Added a theme that follows the system, a sleep timer for the end of the current track, and a window that reopens at its last size.
+- Added shortcuts for shuffle, repeat, favorite, new playlist, and settings. Up and Down now move through lists, and Ctrl with them changes the volume.
+- Gathered the actions of each page into Play, Shuffle, Select, and one menu.
+- Fixed Date created, which listed playlists by name, and playlist artwork with repeated or empty tiles.
+- Named the playlist when asking to delete it, and shortened messages after scans, imports, and exports.
+
 ## [0.2.1] - 2026-12-23
 
 - Added five layouts to every page that lists music: large covers, covers, small covers, a list, and a compact list. Each page remembers its own layout and order.

@@ -6,10 +6,6 @@
 use super::*;
 
 impl MusicApp {
-    pub(in crate::ui) fn play_visible(&mut self, shuffle: bool, cx: &mut Context<Self>) {
-        self.play_songs(self.visible_songs(), shuffle, cx);
-    }
-
     pub(in crate::ui) fn play_songs(
         &mut self,
         songs: Vec<Arc<Song>>,
@@ -56,6 +52,19 @@ impl MusicApp {
                         this.go_back(window, cx);
                     })),
             )
+            .child(
+                Button::new("forward")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .icon(Icon::new(IconName::ChevronRight))
+                    .accessibility_label("Forward")
+                    .tooltip("Forward · Alt+Right")
+                    .disabled(self.future.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.go_forward(window, cx);
+                    })),
+            )
             .child(div().w(px(420.)).max_w(relative(0.55)).child(
                 inputs::search(&self.search).disabled(matches!(
                     self.page,
@@ -95,11 +104,7 @@ impl MusicApp {
                     })),
             );
 
-        let artwork_key = match &self.page {
-            Page::Artist(name) => Some(format!("artist:{name}")),
-            Page::Playlist(id) => Some(format!("playlist:{id}")),
-            _ => None,
-        };
+        let artwork_key = actions::artwork_key(&self.page);
 
         let count = self.row_summary.count;
         let total = self.row_summary.duration;
@@ -146,7 +151,13 @@ impl MusicApp {
             }
             Page::Search => format!(
                 "{} matching \"{}\"",
-                count_label(self.rows.len(), "result"),
+                count_label(
+                    self.rows
+                        .iter()
+                        .filter(|row| !matches!(row, Row::Heading(_)))
+                        .count(),
+                    "result"
+                ),
                 self.query.trim()
             ),
             Page::Albums => format!("{} in library", count_label(self.rows.len(), "album")),
@@ -212,7 +223,7 @@ impl MusicApp {
         };
 
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
-        if count > 0 {
+        if !self.rows.is_empty() {
             actions = actions
                 .child(
                     Button::new("play-all")
@@ -222,79 +233,27 @@ impl MusicApp {
                         .px_4()
                         .label("Play")
                         .icon(crate::ui::assets::Solid::Play.icon().size_3())
-                        .on_click(cx.listener(|this, _, _, cx| this.play_visible(false, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.play_songs(this.page_songs(), false, cx)
+                        })),
                 )
                 .child(
                     Button::new("shuffle-all")
                         .small()
                         .rounded_full()
-                        .px_4()
-                        .label("Shuffle")
                         .icon(Icon::new(IconName::Shuffle).size_3())
-                        .on_click(cx.listener(|this, _, _, cx| this.play_visible(true, cx))),
-                );
-        }
-
-        // Album-level audiophile actions: Batch edit album tags & Scan album ReplayGain.
-        if matches!(self.page, Page::Album(..)) && count > 0 {
-            actions = actions
-                .child(
-                    Button::new("album-batch-edit")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .label("Edit album tags")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let ids = this.visible_songs().iter().map(|s| s.id).collect();
-                            this.navigate(Page::BatchMetadata(ids), window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("album-rg-scan")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .label("Scan ReplayGain")
-                        .disabled(self.scanning || self.rg_progress.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.library.cancel.store(false, Ordering::Relaxed);
-                            this.status = "Analyzing album ReplayGain (EBU R128)…".into();
-                            this.send_library(LibraryCommand::ScanReplayGain {
-                                song_ids: this.visible_songs().iter().map(|s| s.id).collect(),
-                                album_mode: true,
-                            });
-                            cx.notify();
+                        .map(|button| {
+                            // Beside the artwork of a narrow page there is only room for the icon.
+                            if detail && self.page_width(window) < 800. {
+                                button.accessibility_label("Shuffle").tooltip("Shuffle")
+                            } else {
+                                button.px_4().label("Shuffle")
+                            }
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.play_songs(this.page_songs(), true, cx)
                         })),
                 );
-        }
-
-        // Delete custom smart playlist action.
-        if let Page::SmartPlaylist(id) = &self.page
-            && !id.starts_with("builtin:")
-        {
-            let remove_id = id.clone();
-            let edit_id = id.clone();
-            actions = actions.child(
-                Button::new("edit-smart-playlist")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .label("Edit mix")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_smart_mix(Some(edit_id.clone()), String::new(), window, cx);
-                    })),
-            );
-            actions = actions.child(
-                Button::new("delete-smart-playlist")
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .label("Delete mix")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.delete_smart_mix(&remove_id);
-                        this.navigate(Page::Home, window, cx);
-                    })),
-            );
         }
 
         if self.page == Page::Search && count > 0 {
@@ -315,18 +274,11 @@ impl MusicApp {
             actions = actions
                 .child(
                     Button::new("page-new-playlist")
-                        .primary()
                         .small()
                         .rounded_full()
                         .label("New playlist")
                         .icon(Icon::new(IconName::Plus).size_3())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.playlist_name.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                            });
-                            this.open_overlay(Overlay::CreatePlaylist, window, cx);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.new_playlist(window, cx))),
                 )
                 .child(
                     Button::new("import-playlist")
@@ -372,8 +324,7 @@ impl MusicApp {
                             .when(!self.show_artist_albums, |b| b.ghost())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_artist_albums = true;
-                                this.selection_mode = false;
-                                this.selected_songs.clear();
+                                this.selection.clear();
                                 this.page_revision += 1;
                                 cx.notify();
                             })),
@@ -388,6 +339,7 @@ impl MusicApp {
                             .when(self.show_artist_albums, |b| b.ghost())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_artist_albums = false;
+                                this.selection.clear();
                                 this.page_revision += 1;
                                 cx.notify();
                             })),
@@ -395,140 +347,51 @@ impl MusicApp {
             );
         }
 
-        if let Page::Playlist(id) = self.page {
-            let view = cx.entity().downgrade();
-            actions = actions
-                .child(
-                    Button::new("export-playlist")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .label("Export M3U")
-                        .disabled(self.picking_file)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_file(file_tasks::FileTask::ExportPlaylist(id, true));
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("playlist-options")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .icon(Icon::new(IconName::Ellipsis))
-                        .accessibility_label("Playlist options")
-                        .tooltip("Playlist options")
-                        .dropdown_menu(move |menu, _, _| {
-                            let rename_view = view.clone();
-                            let delete_view = view.clone();
-                            menu.item(PopupMenuItem::new("Rename playlist").on_click(
-                                move |_, window, cx| {
-                                    let _ = rename_view.update(cx, |this, cx| {
-                                        let name = this
-                                            .snapshot
-                                            .playlists
-                                            .iter()
-                                            .find(|p| p.id == id)
-                                            .map(|p| p.name.clone())
-                                            .unwrap_or_default();
-                                        this.playlist_name.update(cx, |input, cx| {
-                                            input.set_value(name, window, cx);
-                                        });
-                                        this.open_overlay(Overlay::RenamePlaylist(id), window, cx);
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .item(
-                                PopupMenuItem::new("Delete playlist").on_click(
-                                    move |_, window, cx| {
-                                        let _ = delete_view.update(cx, |this, cx| {
-                                            this.open_overlay(
-                                                Overlay::DeletePlaylist(id),
-                                                window,
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        });
-                                    },
-                                ),
-                            )
-                        }),
-                );
-        }
-
-        if let Page::Folder(folder) = self.page.clone() {
+        if self.page == Page::Folders && !self.snapshot.roots.is_empty() {
             actions = actions.child(
-                Button::new("play-folder-tree")
+                Button::new("browse-folders")
                     .small()
                     .rounded_full()
-                    .label("Play folder & subfolders")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let songs: Vec<_> = this
-                            .snapshot
-                            .songs
-                            .iter()
-                            .filter(|s| s.path.starts_with(&folder))
-                            .cloned()
-                            .collect();
-                        if !songs.is_empty() {
-                            this.queue.replace(songs, 0);
-                            this.load_current();
-                            this.queue_changed();
-                            cx.notify();
-                        }
+                    .label("Browse folders")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.navigate(Page::FolderBrowser, window, cx)
                     })),
             );
         }
 
-        if count > 0 && !self.showing_artist_albums() && !self.view().layout.is_grid() {
+        if self.view_kind().is_some() && !self.listed().is_empty() {
+            let choosing = self.selection.choosing;
             actions = actions.child(
-                Button::new("select-tracks")
+                Button::new("select-entries")
                     .small()
                     .rounded_full()
-                    .label(if self.selection_mode {
-                        "Done"
-                    } else {
-                        "Select"
-                    })
-                    .selected(self.selection_mode)
-                    .when(self.selection_mode, |b| b.primary())
-                    .when(!self.selection_mode, |b| b.ghost())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.selection_mode = !this.selection_mode;
-                        this.selected_songs.clear();
+                    .label(if choosing { "Done" } else { "Select" })
+                    .selected(choosing)
+                    .when(choosing, |b| b.primary())
+                    .when(!choosing, |b| b.ghost())
+                    .tooltip("Ctrl or Shift and a click also select")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selection.clear();
+                        this.selection.choosing = !choosing;
                         cx.notify();
                     })),
             );
         }
 
-        if let Some(key) = artwork_key.clone() {
-            let reset_key = key.clone();
+        // Everything else about what this page shows.
+        if (count > 0 && !matches!(self.page, Page::Queue | Page::Search))
+            || matches!(self.page, Page::Playlist(_) | Page::SmartPlaylist(_))
+        {
             actions = actions.child(
-                Button::new("choose-collection-art")
+                Button::new("page-menu")
                     .ghost()
                     .small()
                     .rounded_full()
-                    .label("Artwork")
-                    .disabled(self.picking_file)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_file(file_tasks::FileTask::Artwork(key.clone()));
-                        cx.notify();
-                    })),
+                    .icon(Icon::new(IconName::Ellipsis))
+                    .accessibility_label("More actions")
+                    .tooltip("More actions")
+                    .dropdown_menu(self.collection_menu(&self.page, false, cx)),
             );
-            if self.snapshot.artwork.contains_key(&reset_key) {
-                actions = actions.child(
-                    Button::new("reset-collection-art")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .label("Reset art")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.send_library(LibraryCommand::SetArtwork(reset_key.clone(), None));
-                            cx.notify();
-                        })),
-                );
-            }
         }
 
         let mut heading = div().flex_1().min_w_0().flex().flex_col().gap_1();
@@ -558,6 +421,10 @@ impl MusicApp {
         );
         if let Page::Album(_, artist) = &self.page {
             let artist = artist.clone();
+            let page = mixdio_core::model::split_multi_value(&artist)
+                .into_iter()
+                .next()
+                .map_or_else(|| Page::Artist(artist.clone()), Page::Artist);
             heading = heading.child(
                 div().flex().child(
                     Button::new("album-artist-link")
@@ -573,7 +440,7 @@ impl MusicApp {
                                 .child(artist.clone()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.navigate(Page::Artist(artist.clone()), window, cx)
+                            this.navigate(page.clone(), window, cx)
                         })),
                 ),
             );
@@ -656,7 +523,7 @@ impl MusicApp {
     }
 
     fn has_page_actions(&self) -> bool {
-        self.row_summary.count > 0
+        !self.rows.is_empty()
             || matches!(
                 self.page,
                 Page::Playlists
@@ -666,6 +533,7 @@ impl MusicApp {
                     | Page::Queue
                     | Page::Folder(_)
                     | Page::Lyrics
+                    | Page::Folders
             )
     }
 }

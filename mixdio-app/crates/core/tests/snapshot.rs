@@ -77,7 +77,6 @@ fn playlists_and_preferences_reuse_tracks_unless_the_filter_changes() {
     let after = refresh(&library, &before, &Change::Curation).unwrap();
     assert_eq!(shared(&before, &after), [true; 3]);
     assert_eq!(after.playlists[0].entries.len(), 1);
-    assert_eq!(after.overview.playlist_covers[&playlist].len(), 1);
 
     let mut preferences = Preferences {
         volume: 0.2,
@@ -117,4 +116,39 @@ fn a_saved_position_overrides_the_session_until_the_queue_is_saved_again() {
         .save_shutdown_state(&session, &Preferences::default())
         .unwrap();
     assert_eq!(library.snapshot().unwrap().session.position, 1.);
+}
+
+#[test]
+fn a_playlist_gets_a_collage_once_it_has_four_different_covers() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut library = library(temp.path());
+    let songs: Vec<_> = (0..5)
+        .map(|index| Song {
+            path: temp.path().join(format!("covered-{index}")),
+            // The first two tracks come from the same album.
+            cover: Some(temp.path().join(format!("cover-{}", index.max(1)))),
+            ..Default::default()
+        })
+        .collect();
+    library
+        .apply_scan(temp.path(), &songs, &HashSet::new(), false)
+        .unwrap();
+    let playlist = library.create_playlist("Mix").unwrap();
+    let mut current = load(&library).unwrap();
+    let mut covered: Vec<_> = current
+        .songs
+        .iter()
+        .filter(|song| song.cover.is_some())
+        .cloned()
+        .collect();
+    covered.sort_by_key(|song| song.path.clone());
+    assert_eq!(covered.len(), 5);
+    for (added, song) in covered.iter().enumerate() {
+        library.add_to_playlist(playlist, song.id).unwrap();
+        current = refresh(&library, &current, &Change::Curation).unwrap();
+        let covers = current.overview.playlist_covers.get(&playlist);
+        assert_eq!(covers.is_some(), added == 4);
+    }
+    let expected = [1, 2, 3, 4].map(|index| temp.path().join(format!("cover-{index}")));
+    assert_eq!(current.overview.playlist_covers[&playlist], expected);
 }

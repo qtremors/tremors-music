@@ -20,17 +20,6 @@ fn brand_mark() -> Arc<Image> {
     .clone()
 }
 
-fn section_heading(title: &str, cx: &App) -> Div {
-    div()
-        .px_3()
-        .mt_4()
-        .mb_1()
-        .text_xs()
-        .font_weight(FontWeight::BOLD)
-        .text_color(cx.theme().muted_foreground.opacity(0.75))
-        .child(title.to_uppercase())
-}
-
 impl MusicApp {
     fn sidebar_link(
         &self,
@@ -48,6 +37,19 @@ impl MusicApp {
                     | (Page::Folder(_), Page::FolderBrowser)
                     | (Page::CheckUp | Page::Issue(_), Page::Folders)
             );
+        // Pages with tracks of their own can be played from here.
+        let playable = matches!(
+            page,
+            Page::Library
+                | Page::Favorites
+                | Page::Recent
+                | Page::Playlist(_)
+                | Page::SmartPlaylist(_)
+        );
+        let menu = playable.then(|| self.collection_menu(&page, false, cx));
+        let keyboard_page = page.clone();
+        let drop_page = page.clone();
+        let accepts = matches!(page, Page::Playlist(_) | Page::Playlists | Page::Favorites);
         let id = SharedString::from(match &page {
             Page::Playlist(id) => format!("nav-playlist-{id}"),
             Page::SmartPlaylist(id) => format!("nav-smart-{id}"),
@@ -59,8 +61,34 @@ impl MusicApp {
         } else {
             0.18
         });
-        div()
+        let link = div()
             .id(id)
+            .tab_index(0)
+            .key_context("CollectionCard")
+            .role(gpui_kit::accesskit::Role::Link)
+            .aria_label(label.to_owned())
+            .border_1()
+            .border_color(rgba(0x00000000))
+            .focus_visible(|d| d.border_color(cx.theme().primary))
+            .on_action(
+                cx.listener(move |this, _: &ActivateCollection, window, cx| {
+                    this.navigate(keyboard_page.clone(), window, cx)
+                }),
+            )
+            .when(accepts, |d| {
+                let mark = cx.theme().primary;
+                d.drag_over::<Drag>(move |d, _, _, _| d.bg(mark.opacity(0.35)))
+                    .on_drop(cx.listener(move |this, drag: &Drag, window, cx| {
+                        match &drop_page {
+                            Page::Playlist(id) => this.drop_on_playlist(drag, *id, None),
+                            Page::Favorites => {
+                                this.act(Act::Favorite(true), &drag.target, window, cx)
+                            }
+                            _ => this.act(Act::AddToPlaylist, &drag.target, window, cx),
+                        }
+                        cx.notify();
+                    }))
+            })
             .w_full()
             .h(px(34.))
             .px_3()
@@ -94,8 +122,64 @@ impl MusicApp {
             )
             .on_click(
                 cx.listener(move |this, _, window, cx| this.navigate(page.clone(), window, cx)),
+            );
+        match menu {
+            Some(menu) => link.context_menu(menu).into_any_element(),
+            None => link.into_any_element(),
+        }
+    }
+
+    /// Title of a group of links. Clicking it folds the group.
+    fn section_heading(
+        &self,
+        title: &'static str,
+        folded: bool,
+        fold: fn(&mut Preferences) -> &mut bool,
+        create: Button,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .mt_4()
+            .mb_1()
+            .pl_3()
+            .pr_1()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(title)
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(cx.theme().muted_foreground.opacity(0.75))
+                    .hover(|d| d.text_color(cx.theme().foreground))
+                    .child(title.to_uppercase())
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size_3(),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let folded = fold(&mut this.preferences);
+                        *folded = !*folded;
+                        this.save_preferences_soon();
+                        cx.notify();
+                    })),
             )
-            .into_any_element()
+            .child(
+                create
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .icon(Icon::new(IconName::Plus).size_3()),
+            )
     }
 
     pub(in crate::ui) fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -110,14 +194,24 @@ impl MusicApp {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(self.sidebar_link("Home", Page::Home, IconName::Activity, cx))
-            .child(section_heading("Library", cx));
+            .child(self.sidebar_link("Home", Page::Home, IconName::House, cx))
+            .child(
+                div()
+                    .px_3()
+                    .mt_4()
+                    .mb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(cx.theme().muted_foreground.opacity(0.75))
+                    .child("LIBRARY"),
+            );
 
         for (label, page, icon) in [
+            ("Recently added", Page::Recent, IconName::CalendarPlus),
             ("Albums", Page::Albums, IconName::DiscAlbum),
             ("Artists", Page::Artists, IconName::Users),
             ("Songs", Page::Library, IconName::Music),
-            ("Genres", Page::Genres, IconName::AudioWaveform),
+            ("Genres", Page::Genres, IconName::Tags),
             ("Favorites", Page::Favorites, IconName::Heart),
             ("Folders", Page::FolderBrowser, IconName::FolderTree),
             ("Listening", Page::Listening, IconName::ChartColumn),
@@ -125,95 +219,62 @@ impl MusicApp {
             navigation = navigation.child(self.sidebar_link(label, page, icon, cx));
         }
 
-        // Curated Playlists.
-        navigation = navigation
-            .child(
-                div()
-                    .mt_4()
-                    .mb_1()
-                    .pl_3()
-                    .pr_1()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(cx.theme().muted_foreground.opacity(0.75))
-                            .child("PLAYLISTS"),
-                    )
-                    .child(
-                        Button::new("sidebar-new-playlist")
-                            .ghost()
-                            .small()
-                            .rounded_full()
-                            .icon(Icon::new(IconName::Plus).size_3())
-                            .accessibility_label("New playlist")
-                            .tooltip("New playlist")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.playlist_name.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                });
-                                this.open_overlay(Overlay::CreatePlaylist, window, cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(self.sidebar_link("All playlists", Page::Playlists, IconName::ListMusic, cx));
-
-        for playlist in &self.snapshot.playlists {
+        let create = Button::new("sidebar-new-playlist")
+            .accessibility_label("New playlist")
+            .tooltip("New playlist · Ctrl+N")
+            .on_click(cx.listener(|this, _, window, cx| this.new_playlist(window, cx)));
+        let folded = self.preferences.fold_playlists;
+        navigation = navigation.child(self.section_heading(
+            "Playlists",
+            folded,
+            |preferences| &mut preferences.fold_playlists,
+            create,
+            cx,
+        ));
+        if !folded {
             navigation = navigation.child(self.sidebar_link(
-                &playlist.name,
-                Page::Playlist(playlist.id),
-                IconName::ListMusic,
+                "All playlists",
+                Page::Playlists,
+                IconName::LayoutGrid,
                 cx,
             ));
+            for playlist in &self.snapshot.playlists {
+                navigation = navigation.child(self.sidebar_link(
+                    &playlist.name,
+                    Page::Playlist(playlist.id),
+                    IconName::ListMusic,
+                    cx,
+                ));
+            }
         }
 
-        // Smart Mixes (built-in audiophile queries + user custom mixes).
-        navigation = navigation.child(
-            div()
-                .mt_4()
-                .mb_1()
-                .pl_3()
-                .pr_1()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(cx.theme().muted_foreground.opacity(0.75))
-                        .child("SMART MIXES"),
-                )
-                .child(
-                    Button::new("sidebar-new-smart")
-                        .ghost()
-                        .small()
-                        .rounded_full()
-                        .icon(Icon::new(IconName::Plus).size_3())
-                        .accessibility_label("New smart mix")
-                        .tooltip("New smart playlist")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.edit_smart_mix(None, String::new(), window, cx);
-                        })),
-                ),
-        );
-        for sp in mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists) {
-            let icon = if sp.id == "builtin:daily" {
-                IconName::Sparkles
-            } else if sp.id == "builtin:forgotten" {
-                IconName::Clock
-            } else if sp.id == "builtin:hires" {
-                IconName::AudioLines
-            } else if sp.id == "builtin:lossless" {
-                IconName::Disc3
-            } else if sp.id == "builtin:missing-rg" {
-                IconName::Gauge
-            } else {
-                IconName::Cpu
+        let create = Button::new("sidebar-new-smart")
+            .accessibility_label("New smart mix")
+            .tooltip("New smart mix")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.edit_smart_mix(None, String::new(), window, cx);
+            }));
+        let folded = self.preferences.fold_mixes;
+        navigation = navigation.child(self.section_heading(
+            "Smart mixes",
+            folded,
+            |preferences| &mut preferences.fold_mixes,
+            create,
+            cx,
+        ));
+        let mixes = if folded {
+            Vec::new()
+        } else {
+            mixdio_core::smart::all_smart_playlists(&self.preferences.smart_playlists)
+        };
+        for sp in mixes {
+            let icon = match sp.id.as_str() {
+                "builtin:daily" => IconName::Sparkles,
+                "builtin:forgotten" => IconName::Clock,
+                "builtin:hires" => IconName::AudioLines,
+                "builtin:lossless" => IconName::Disc3,
+                "builtin:missing-rg" => IconName::Gauge,
+                _ => IconName::ListFilter,
             };
             navigation =
                 navigation.child(self.sidebar_link(&sp.name, Page::SmartPlaylist(sp.id), icon, cx));

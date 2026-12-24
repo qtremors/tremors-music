@@ -118,7 +118,7 @@ impl MusicApp {
             .font_weight(FontWeight::MEDIUM)
             .text_color(cx.theme().muted_foreground);
         if let (Some(artist), Some(song)) = (artist, &current) {
-            let page = Page::Artist(artist.clone());
+            let page = mixdio_core::browsing::artist_page(song);
             credits = credits.child(link("fullscreen-artist", artist, page, cx));
             if let Some(album) = album.filter(|album| !album.is_empty()) {
                 let page = Page::Album(album.clone(), song.album_artist.clone());

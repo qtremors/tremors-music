@@ -34,8 +34,21 @@ impl MusicApp {
         };
         let palette = self.studio_palette();
         let is_playing = self.queue.current_index() == Some(index);
+        let place = Place {
+            queue_index: Some(index),
+            playlist: None,
+        };
+        let menu = self.track_menu(song, place, false, cx);
+        let drag = Drag {
+            target: Target::Track(Arc::clone(song), place),
+            title: song.title.clone().into(),
+            count: 1,
+        };
+        let group = SharedString::from(format!("drawer-q-{index}"));
+        let mark = cx.theme().primary;
         div()
             .id(("drawer-q-item", index))
+            .group(group.clone())
             .w_full()
             .h(px(DRAWER_ROW))
             .px_2()
@@ -76,18 +89,57 @@ impl MusicApp {
             )
             .child(
                 div()
+                    .relative()
                     .flex_shrink_0()
+                    .w(px(40.))
+                    .flex()
+                    .justify_end()
+                    .items_center()
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(duration_label(song.duration)),
+                    .child(
+                        div()
+                            .group_hover(group.clone(), |d| d.invisible())
+                            .child(duration_label(song.duration)),
+                    )
+                    .child(
+                        rows::apart(div())
+                            .absolute()
+                            .right_0()
+                            .invisible()
+                            .group_hover(group, |d| d.visible())
+                            .child(
+                                Button::new(("drawer-remove", index))
+                                    .ghost()
+                                    .small()
+                                    .rounded_full()
+                                    .icon(Icon::new(IconName::X).size_3())
+                                    .accessibility_label(format!(
+                                        "Remove {} from the queue",
+                                        song.title
+                                    ))
+                                    .tooltip("Remove from queue")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_from_queue(&[index]);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
+            .on_drag(drag, Drag::preview)
+            .drag_over::<Drag>(move |row, _, _, _| row.bg(mark.opacity(0.3)))
+            .on_drop(cx.listener(move |this, drag: &Drag, _, cx| {
+                this.drop_on_queue(drag, Some(index));
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.queue.select(index);
                 this.load_current();
                 this.queue_changed();
                 cx.notify();
             }))
+            .context_menu(menu)
             .into_any_element()
     }
 
@@ -269,9 +321,7 @@ impl MusicApp {
                                     .text_xs()
                                     .text_center()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(
-                                        "Play any album or track to build your listening queue.",
-                                    ),
+                                    .child("Play something, or drag tracks and albums here."),
                             ),
                     );
                 } else {
@@ -327,7 +377,13 @@ impl MusicApp {
                             .child(Scrollbar::vertical(&self.drawer_queue_scroll)),
                     );
                 }
-                list_col.into_any_element()
+                // Anything dropped beside a track goes to the end.
+                list_col
+                    .on_drop(cx.listener(|this, drag: &Drag, _, cx| {
+                        this.drop_on_queue(drag, None);
+                        cx.notify();
+                    }))
+                    .into_any_element()
             }
             RightDrawer::Lyrics => {
                 let synced = !self.lyric_lines.is_empty();
@@ -466,82 +522,87 @@ impl MusicApp {
         let worth_showing = !self.status.is_empty()
             && self.status != "Your library is ready."
             && self.status != "Add a music folder to get started.";
-        if !busy && self.warnings.is_empty() && !worth_showing {
+        let notice = busy || !self.warnings.is_empty() || worth_showing;
+        let choosing = self.selection_bar_shown();
+        if !notice && !choosing {
             return None;
         }
         let palette = self.studio_palette();
-        let notice = div()
-            .occlude()
-            .max_w(px(620.))
-            .min_w_0()
-            .pl_4()
-            .pr_2()
-            .py_1()
-            .min_h(px(40.))
-            .rounded_xl()
-            .bg(palette.card_high)
-            .border_1()
-            .border_color(palette.outline)
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(self.status.clone()),
-            )
-            .when(busy, |d| {
-                d.child(
-                    Button::new("status-cancel-scan")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.library.cancel.store(true, Ordering::Relaxed)
-                        })),
+        let bar = choosing.then(|| self.render_selection_bar(cx));
+        let notice = notice.then(|| {
+            div()
+                .occlude()
+                .max_w(px(620.))
+                .min_w_0()
+                .pl_4()
+                .pr_2()
+                .py_1()
+                .min_h(px(40.))
+                .rounded_xl()
+                .bg(palette.card_high)
+                .border_1()
+                .border_color(palette.outline)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(self.status.clone()),
                 )
-            })
-            .when(!self.warnings.is_empty(), |d| {
-                d.child(
-                    Button::new("show-warnings")
-                        .ghost()
-                        .small()
-                        .label(count_label(self.warnings.len(), "warning"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.navigate(Page::Folders, window, cx)
-                        })),
-                )
-            })
-            .when(self.can_undo_notice(), |d| {
-                d.child(
-                    Button::new("undo-notice")
-                        .ghost()
-                        .small()
-                        .label("Undo")
-                        .tooltip("Undo · Ctrl+Z")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.undo_last();
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(!busy && !self.status.is_empty(), |d| {
-                d.child(
-                    Button::new("dismiss-status")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::X).size_3())
-                        .accessibility_label("Dismiss notice")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.status.clear();
-                            cx.notify();
-                        })),
-                )
-            });
+                .when(busy, |d| {
+                    d.child(
+                        Button::new("status-cancel-scan")
+                            .ghost()
+                            .small()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.library.cancel.store(true, Ordering::Relaxed)
+                            })),
+                    )
+                })
+                .when(!self.warnings.is_empty(), |d| {
+                    d.child(
+                        Button::new("show-warnings")
+                            .ghost()
+                            .small()
+                            .label(count_label(self.warnings.len(), "warning"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Folders, window, cx)
+                            })),
+                    )
+                })
+                .when(self.can_undo_notice(), |d| {
+                    d.child(
+                        Button::new("undo-notice")
+                            .ghost()
+                            .small()
+                            .label("Undo")
+                            .tooltip("Undo · Ctrl+Z")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.undo_last();
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!busy && !self.status.is_empty(), |d| {
+                    d.child(
+                        Button::new("dismiss-status")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::X).size_3())
+                            .accessibility_label("Dismiss notice")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.status.clear();
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
         Some(
             div()
                 .absolute()
@@ -550,8 +611,11 @@ impl MusicApp {
                 .bottom(px(columns::DOCK_SPACE))
                 .px_4()
                 .flex()
-                .justify_center()
-                .child(notice)
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .children(notice)
+                .children(bar)
                 .into_any_element(),
         )
     }
@@ -625,6 +689,7 @@ impl Render for MusicApp {
             self.drawer_position = None;
         }
         covers::begin_frame(cx.entity_id(), cx);
+        self.sync_window_title(window);
         let overlay = self.render_overlay(window, cx);
         let content = if self.immersive {
             let panels = &self.panels;
@@ -667,16 +732,45 @@ impl Render for MusicApp {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.overlay.is_none()
-                    && event.keystroke.key == "space"
-                    && !event.keystroke.modifiers.modified()
-                    && window.focused(cx).as_ref() == Some(&this.focus)
+                // Buttons and fields keep these keys for themselves while they have the focus.
+                if this.overlay.is_some()
+                    || event.keystroke.modifiers.modified()
+                    || window.focused(cx).as_ref() != Some(&this.focus)
                 {
-                    this.toggle();
-                    this.queue_changed();
-                    cx.stop_propagation();
-                    cx.notify();
+                    return;
                 }
+                match event.keystroke.key.as_str() {
+                    "space" => {
+                        this.toggle();
+                        this.queue_changed();
+                    }
+                    "enter" => this.activate_cursor(window, cx),
+                    "delete" => this.remove_selected(),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| {
+                    if this.overlay.is_none() {
+                        this.go_back(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| {
+                    if this.overlay.is_none() {
+                        this.go_forward(window, cx);
+                    }
+                }),
+            )
+            .drag_over::<ExternalPaths>(|root, _, _, _| root.opacity(0.6))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| {
+                this.drop_files(files.paths());
+                cx.notify();
             }))
             .key_context(if self.overlay.is_some() {
                 "PlayerModal"
@@ -695,6 +789,41 @@ impl Render for MusicApp {
             .on_action(cx.listener(|this, _: &ScrollBottom, window, cx| {
                 this.keyboard_scroll(1., true, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &MoveUp, window, cx| this.arrow(-1, 0, false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveDown, window, cx| this.arrow(1, 0, false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveLeft, window, cx| this.arrow(0, -1, false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveRight, window, cx| this.arrow(0, 1, false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendUp, window, cx| this.arrow(-1, 0, true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ExtendDown, window, cx| this.arrow(1, 0, true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &FilterPage, window, cx| this.open_filter(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| this.toggle_shuffle(cx)))
+            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
+            .on_action(cx.listener(|this, _: &FavoriteCurrent, _, cx| {
+                if let Some(id) = this.queue.current().map(|song| song.id) {
+                    this.send_library(LibraryCommand::Favorite(id));
+                    cx.notify();
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &NewPlaylist, window, cx| this.new_playlist(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.navigate(Page::Settings, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
                 this.toggle();
                 this.queue_changed();
@@ -769,11 +898,15 @@ impl Render for MusicApp {
                     this.close_overlay(window, cx);
                 } else if this.immersive {
                     this.fullscreen(window, cx);
+                } else if this.filter_open {
+                    this.close_filter(window, cx);
+                } else if window.focused(cx).as_ref() != Some(&this.focus) {
+                    // Leave a field or button before anything closes.
+                    window.focus(&this.focus, cx);
+                } else if this.selection.choosing || this.selection.len() > 0 {
+                    this.selection.clear();
                 } else if this.right_drawer.is_some() {
                     this.right_drawer = None;
-                } else if this.selection_mode {
-                    this.selection_mode = false;
-                    this.selected_songs.clear();
                 }
                 cx.notify();
             }))

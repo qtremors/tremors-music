@@ -135,6 +135,12 @@ impl MusicApp {
     }
 
     pub(in crate::ui) fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences.follow_system {
+            self.preferences.light_theme = matches!(
+                window.appearance(),
+                WindowAppearance::Light | WindowAppearance::VibrantLight
+            );
+        }
         Theme::change(
             if self.preferences.light_theme {
                 ThemeMode::Light

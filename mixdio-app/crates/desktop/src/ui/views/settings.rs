@@ -78,17 +78,30 @@ pub(in crate::ui) fn shortcut_list(palette: theme::StudioPalette, cx: &App) -> D
     for (keys, action) in [
         ("Space", "Play / pause"),
         ("Ctrl + Left / Right", "Previous / next track"),
+        ("Left / Right", "Seek 5 seconds, or move in a grid"),
         ("Shift + Left / Right", "Seek 10 seconds"),
-        ("Up / Down", "Adjust volume"),
+        ("Ctrl + Up / Down", "Volume"),
         ("Ctrl + M", "Mute / unmute"),
-        ("Ctrl + K or /", "Focus search"),
-        ("Ctrl + Q", "Toggle Up Next drawer"),
-        ("Ctrl + L", "Toggle Lyrics drawer"),
-        ("Ctrl + F or F11", "Fullscreen ambient player"),
-        ("Alt + Left", "Navigate back"),
+        ("Ctrl + S", "Shuffle"),
+        ("Ctrl + R", "Repeat"),
+        ("Ctrl + D", "Favorite the playing track"),
+        ("Up / Down", "Move through a list"),
+        ("Enter", "Play or open the selection"),
+        ("Ctrl or Shift + click", "Select several"),
+        ("Shift + Up / Down", "Extend the selection"),
+        ("Ctrl + A", "Select everything listed"),
+        ("Delete", "Remove from playlist or queue"),
         ("Ctrl + Z", "Undo the last removal"),
-        ("F1 or ?", "Show keyboard shortcuts"),
-        ("Escape", "Close drawer / dialog / fullscreen"),
+        ("Ctrl + F", "Filter this page"),
+        ("Ctrl + K or /", "Search the library"),
+        ("Alt + Left / Right", "Back / forward"),
+        ("Ctrl + N", "New playlist"),
+        ("Ctrl + Q", "Up Next panel"),
+        ("Ctrl + L", "Lyrics panel"),
+        ("F11", "Fullscreen"),
+        ("Ctrl + ,", "Settings"),
+        ("F1 or ?", "Keyboard shortcuts"),
+        ("Escape", "Clear, close, or leave"),
     ] {
         grid = grid.child(
             div()
@@ -795,7 +808,24 @@ impl MusicApp {
             .flex()
             .gap_1()
             .child({
-                let active = !self.preferences.light_theme && !self.preferences.oled_theme;
+                let active = self.preferences.follow_system;
+                Button::new("theme-system")
+                    .small()
+                    .rounded_full()
+                    .label("Match system")
+                    .selected(active)
+                    .when(active, |b| b.primary())
+                    .when(!active, |b| b.ghost())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.preferences.follow_system = true;
+                        this.apply_theme(window, cx);
+                        this.persist_modes();
+                    }))
+            })
+            .child({
+                let active = !self.preferences.follow_system
+                    && !self.preferences.light_theme
+                    && !self.preferences.oled_theme;
                 Button::new("theme-dark")
                     .small()
                     .rounded_full()
@@ -804,6 +834,7 @@ impl MusicApp {
                     .when(active, |b| b.primary())
                     .when(!active, |b| b.ghost())
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.preferences.follow_system = false;
                         this.preferences.light_theme = false;
                         this.preferences.oled_theme = false;
                         this.apply_theme(window, cx);
@@ -811,7 +842,9 @@ impl MusicApp {
                     }))
             })
             .child({
-                let active = !self.preferences.light_theme && self.preferences.oled_theme;
+                let active = !self.preferences.follow_system
+                    && !self.preferences.light_theme
+                    && self.preferences.oled_theme;
                 Button::new("theme-oled")
                     .small()
                     .rounded_full()
@@ -820,6 +853,7 @@ impl MusicApp {
                     .when(active, |b| b.primary())
                     .when(!active, |b| b.ghost())
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.preferences.follow_system = false;
                         this.preferences.light_theme = false;
                         this.preferences.oled_theme = true;
                         this.apply_theme(window, cx);
@@ -827,7 +861,7 @@ impl MusicApp {
                     }))
             })
             .child({
-                let active = self.preferences.light_theme;
+                let active = !self.preferences.follow_system && self.preferences.light_theme;
                 Button::new("theme-light")
                     .small()
                     .rounded_full()
@@ -836,6 +870,7 @@ impl MusicApp {
                     .when(active, |b| b.primary())
                     .when(!active, |b| b.ghost())
                     .on_click(cx.listener(|this, _, window, cx| {
+                        this.preferences.follow_system = false;
                         this.preferences.light_theme = true;
                         this.apply_theme(window, cx);
                         this.persist_modes();

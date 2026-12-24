@@ -294,6 +294,14 @@ impl ViewKind {
         }
     }
 
+    /// What the two directions of an order are called on this page.
+    pub fn directions(self, key: SortKey) -> (&'static str, &'static str) {
+        match (self, key) {
+            (Self::Playlists, SortKey::Default) => SortKey::Added.directions(),
+            _ => key.directions(),
+        }
+    }
+
     /// A page's own order has a name people recognise.
     pub fn sort_label(self, key: SortKey) -> &'static str {
         match (self, key) {

@@ -33,7 +33,14 @@ pub struct Preferences {
     pub repeat: RepeatMode,
     pub light_theme: bool,
     pub oled_theme: bool,
+    /// Switch between light and dark with the operating system.
+    pub follow_system: bool,
     pub reduce_motion: bool,
+    /// Show the time left instead of the length of the playing track.
+    pub show_remaining: bool,
+    /// Sidebar sections folded to their heading.
+    pub fold_playlists: bool,
+    pub fold_mixes: bool,
     pub excluded_folders: Vec<PathBuf>,
     pub minimum_duration: u32,
     pub accent: String,
@@ -83,6 +90,10 @@ impl Default for Preferences {
             repeat: RepeatMode::Off,
             light_theme: false,
             oled_theme: false,
+            follow_system: false,
+            show_remaining: false,
+            fold_playlists: false,
+            fold_mixes: false,
             reduce_motion: false,
             excluded_folders: Vec::new(),
             minimum_duration: 0,

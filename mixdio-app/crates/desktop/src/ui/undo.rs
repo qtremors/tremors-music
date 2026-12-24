@@ -12,10 +12,10 @@ enum Action {
         songs: Vec<i64>,
         cover: Option<PathBuf>,
     },
-    Entry {
+    /// Tracks and the places they had, first to last.
+    Entries {
         playlist: i64,
-        song: i64,
-        index: usize,
+        songs: Vec<(i64, usize)>,
     },
     /// The queue and the position within its current track.
     Queue(Box<Queue>, f64),
@@ -60,27 +60,35 @@ impl MusicApp {
         self.remember(action, message);
     }
 
-    pub(in crate::ui) fn remove_playlist_entry(&mut self, playlist_id: i64, entry_id: i64) {
+    pub(in crate::ui) fn remove_playlist_entries(&mut self, playlist_id: i64, entries: &[i64]) {
         let Some(playlist) = self.snapshot.playlists.iter().find(|p| p.id == playlist_id) else {
             return;
         };
-        let Some(index) = playlist.entries.iter().position(|e| e.id == entry_id) else {
-            return;
-        };
-        let song = playlist.entries[index].song_id;
-        let title = self
-            .snapshot
-            .songs
+        let songs: Vec<_> = playlist
+            .entries
             .iter()
-            .find(|s| s.id == song)
-            .map_or("a track", |s| s.title.as_str());
-        let message = format!("Removed {title} from {}.", playlist.name);
-        self.send_library(LibraryCommand::RemoveEntry(entry_id));
+            .enumerate()
+            .filter(|(_, entry)| entries.contains(&entry.id))
+            .map(|(index, entry)| (entry.song_id, index))
+            .collect();
+        let what = match songs[..] {
+            [] => return,
+            [(id, _)] => self
+                .snapshot
+                .songs
+                .iter()
+                .find(|song| song.id == id)
+                .map_or_else(|| "a track".into(), |song| song.title.clone()),
+            _ => count_label(songs.len(), "track"),
+        };
+        let message = format!("Removed {what} from {}.", playlist.name);
+        for entry in entries {
+            self.send_library(LibraryCommand::RemoveEntry(*entry));
+        }
         self.remember(
-            Action::Entry {
+            Action::Entries {
                 playlist: playlist_id,
-                song,
-                index,
+                songs,
             },
             message,
         );
@@ -119,17 +127,15 @@ impl MusicApp {
                 self.status = format!("Restored playlist {name}.");
                 self.send_library(LibraryCommand::CreatePlaylistWith { name, songs, cover });
             }
-            Action::Entry {
-                playlist,
-                song,
-                index,
-            } => {
-                self.status = "Put the track back.".into();
-                self.send_library(LibraryCommand::InsertEntry {
-                    playlist,
-                    song,
-                    index,
-                });
+            Action::Entries { playlist, songs } => {
+                self.status = format!("Put {} back.", count_label(songs.len(), "track"));
+                for (song, index) in songs {
+                    self.send_library(LibraryCommand::InsertEntry {
+                        playlist,
+                        song,
+                        index,
+                    });
+                }
             }
             Action::Queue(queue, position) => {
                 self.restore_queue(*queue, position);

@@ -38,11 +38,11 @@ Windows builds include a per-user installer and a portable ZIP, with correspondi
 ## Features
 
 - **Library home:** Rediscover recently added albums, records in your rotation, and your own playlists, all drawn from music on your device.
-- **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Every list can be shown as large, medium, or small covers, a list, or a compact list, sorted by up to 17 properties in either direction, with the columns you choose. Each page remembers its view.
+- **Local library:** Browse artwork galleries for albums, artists, genres, and playlists. Filter any page with Ctrl + F. Every list can be shown as large, medium, or small covers, a list, or a compact list, sorted by up to 17 properties in either direction, with the columns you choose. Each page remembers its view.
 - **Desktop layout:** Keep playback, progress, volume, favorites, lyrics, and Up next within reach in the floating dock. Fullscreen shows artwork and lyrics side by side. Use the grouped sidebar to move through your library.
 - **Music folders:** Browse indexed directories and subfolders, play a whole subtree, or choose folders with a native picker or typed paths. Scan incrementally, watch for changes, cancel scans, and relocate folders while retaining matching records.
 - **Playback:** Pure-Rust universal audio decoding (FLAC, ALAC, WAV, AIFF, CAF, WavPack, Monkey’s Audio, DSD `.dsf`/`.dff`, Opus, Ogg Vorbis, MP3, AAC/M4A, MKA/WebM, and single-file CUE sheets), gapless preloading, Shared/Exclusive output, Rubato Sinc resampling, 64-bit Graphic & Parametric EQ with AutoEQ `.txt` import, BS2B crossfeed, preamp, balance, and 0.5–2× speed.
-- **Queues and playlists:** Select multiple songs for queue, playlist, and favorite actions. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.
+- **Queues and playlists:** Select tracks, albums, or whole pages with the mouse or keyboard, and drag them to playlists and the queue. Play next, add and reorder tracks, preserve duplicate entries, and create, rename, or delete playlists and offline Smart Mixes.
 - **Listening history:** See what you play over a week, a month, a year, or all time, with streaks, activity by day and hour, and your top tracks, artists, and albums. It stays on your device and can be turned off or cleared.
 - **Song radio:** Start a varied queue of related music from any track, and optionally keep playing similar music when a queue ends. Suggestions come only from your own library and its tags.
 - **Library check-up:** Find duplicate tracks, split albums, and missing tags or artwork, then fix them with batch editing.
@@ -72,7 +72,7 @@ Choose **OLED** in **Settings → Appearance** for true-black surfaces. **Reduce
 
 **Browse folders** opens the indexed directory tree; **Music folders** manages scan roots and non-destructive duration/folder filters. Scans prefer embedded covers, then `cover.jpg`, `cover.png`, `folder.jpg`, or `folder.png` beside the music. Use **Artwork** on artist and playlist pages for a local image override.
 
-Use **Select** above a song list for bulk queue, playlist, and favorite actions. Selection is scoped to the current page and clears on navigation or a new search. In **Settings → DSP & EQ**, EQ, preamp, balance, crossfeed, and speed changes apply during playback; ReplayGain mode applies when a track starts. Gapless preloading yields to the sleep timer.
+Click, Ctrl + click, and Shift + click select in every list and grid, and **Select** shows boxes to tick. A bar above the dock acts on the selection, and right-clicking opens the same actions. Drag a selection to a playlist in the sidebar or into Up Next. Folders, audio files, and M3U playlists can be dropped on the window. Selection is scoped to the current page and clears on navigation or a new search. In **Settings → DSP & EQ**, EQ, preamp, balance, crossfeed, and speed changes apply during playback; ReplayGain mode applies when a track starts. Gapless preloading yields to the sleep timer.
 
 Use **Settings → Backup** for a `.mixdio-backup` file (legacy `.tremors-backup` archives are also accepted on restore). Restore adds playlists alongside existing ones, merges favorites and history without adding play counts twice, and optionally restores preferences. Scan your music first; map one original root to its new location if needed. Unmatched tracks are skipped and reported. Archives include local paths and custom images, exclude the music files, and are limited to 32 MiB.
 
@@ -98,21 +98,31 @@ Smart Mixes and search accept rules separated by spaces, and a track must fit al
 | Shortcut | Action |
 | --- | --- |
 | Space | Play / pause |
-| Left / Right, or Ctrl + Left / Right | Previous / next track |
-| Shift + Left / Right | Seek backward / forward 10 seconds |
-| Up / Down | Raise / lower volume |
+| Ctrl + Left / Right | Previous / next track |
+| Left / Right | Seek 5 seconds, or move in a grid |
+| Shift + Left / Right | Seek 10 seconds |
+| Ctrl + Up / Down | Raise / lower volume |
 | Ctrl + M | Mute / unmute |
-| Ctrl + K, or / | Focus search |
+| Ctrl + S / Ctrl + R | Shuffle / repeat |
+| Ctrl + D | Favorite the playing track |
+| Up / Down | Move through a list |
+| Shift + Up / Down | Extend the selection |
+| Ctrl + A | Select everything listed |
+| Enter | Play or open the selection |
+| Delete | Remove from a playlist or the queue |
+| Ctrl + F | Filter this page |
+| Ctrl + K, or / | Search the library |
+| Ctrl + N | New playlist |
 | Ctrl + Q | Show queue |
 | Ctrl + L | Show lyrics |
-| Ctrl + F, or F11 | Toggle fullscreen player |
+| F11 | Toggle fullscreen player |
+| Ctrl + , | Open settings |
 | Ctrl + Z | Undo the last removal |
 | F1, or ? | Show keyboard shortcuts |
-| Alt + Left | Go back |
+| Alt + Left / Right | Go back / forward |
 | Page Up / Page Down | Scroll the current page |
 | Home / End | Go to the beginning / end |
-| Enter / Space on a collection | Open the focused collection |
-| Escape | Close an overlay / leave fullscreen |
+| Escape | Clear a filter or selection, close an overlay, or leave fullscreen |
 
 Playback shortcuts are disabled while editing text. Ctrl + K, F1, F11, and Escape remain available in inputs.
 

@@ -21,7 +21,10 @@ impl MusicApp {
         }
         self.overlay_scroll = ScrollHandle::new();
         match &overlay {
-            Overlay::CreatePlaylist | Overlay::RenamePlaylist(_) | Overlay::SaveQueue => self
+            Overlay::CreatePlaylist
+            | Overlay::RenamePlaylist(_)
+            | Overlay::SaveQueue
+            | Overlay::AddToPlaylist(_) => self
                 .playlist_name
                 .update(cx, |input, cx| input.focus(window, cx)),
             Overlay::SmartMix(_) => self

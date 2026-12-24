@@ -21,6 +21,20 @@ impl MusicApp {
         self.status = format!("Sleep timer set for {minutes} minutes.");
         cx.notify();
     }
+    /// Pause when the current track ends.
+    pub(in crate::ui) fn stop_after_track(&mut self) {
+        if !(self.is_playing || self.loading) {
+            self.status = "Play something first.".into();
+            return;
+        }
+        self.sleep_timer = Some(SleepTimer::new(
+            Instant::now(),
+            Duration::ZERO,
+            true,
+            Duration::ZERO,
+        ));
+        self.status = "Playback stops after this track.".into();
+    }
     pub(in crate::ui) fn cancel_timer(&mut self) {
         self.sleep_timer = None;
         self.timer_label.clear();

@@ -5,7 +5,9 @@
 use super::{LibraryCommand as Command, LibraryEvent as Event};
 use crate::{
     library::Library,
-    metadata, playlist_file, scanner,
+    metadata,
+    model::{count_label, warning_suffix},
+    playlist_file, scanner,
     settings::{AppPaths, path_starts_with},
 };
 use anyhow::{Context, Result, ensure};
@@ -290,10 +292,10 @@ pub(super) fn execute(
             Ok(Outcome {
                 event: Event::OperationFinished {
                     message: format!(
-                        "Imported {} tracks into {}. {} warnings.",
-                        songs.len(),
+                        "Imported {} into {}{}.",
+                        count_label(songs.len(), "track"),
                         imported.name,
-                        warnings.len()
+                        warning_suffix(warnings.len())
                     ),
                     warnings,
                 },
@@ -317,7 +319,11 @@ pub(super) fn execute(
             playlist_file::write(path, &songs, *relative)?;
             Ok(Outcome {
                 event: Event::OperationFinished {
-                    message: format!("Exported {} tracks to {}", songs.len(), path.display()),
+                    message: format!(
+                        "Exported {} to {}.",
+                        count_label(songs.len(), "track"),
+                        path.display()
+                    ),
                     warnings: vec![],
                 },
                 mutates_library: false,

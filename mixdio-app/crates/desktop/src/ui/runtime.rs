@@ -69,6 +69,7 @@ impl MusicApp {
         let (file_tx, file_rx) = mpsc::channel();
         let minimum_duration =
             cx.new(|cx| InputState::new(window, cx).placeholder("Minimum seconds"));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter this page"));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, state, event, _, cx| {
                 if matches!(event, InputEvent::Change)
@@ -84,15 +85,42 @@ impl MusicApp {
                             this.history.remove(0);
                         }
                         this.history.push(this.page.clone());
+                        this.future.clear();
                         this.page = Page::Search;
                         this.restore_scroll();
                         this.page_revision += 1;
                     }
-                    this.selection_mode = false;
-                    this.selected_songs.clear();
+                    this.selection.clear();
                     this.query = query;
                     this.table_scroll = UniformListScrollHandle::new();
+                    this.gallery_scroll = UniformListScrollHandle::new();
                     this.rebuild();
+                    cx.notify();
+                }
+            }),
+            cx.subscribe_in(&filter_input, window, |this, state, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let filter = state.read(cx).value().to_string();
+                    if filter != this.filter {
+                        this.filter = filter;
+                        this.table_scroll = UniformListScrollHandle::new();
+                        this.gallery_scroll = UniformListScrollHandle::new();
+                        this.rebuild();
+                    }
+                    cx.notify();
+                }
+            }),
+            // Enter goes from typing to the results.
+            cx.subscribe_in(&filter_input, window, Self::enter_results),
+            cx.subscribe_in(&search, window, Self::enter_results),
+            cx.observe_window_bounds(window, |this, window, _| {
+                if let Some(placement) = window_state::Placement::of(window.window_bounds()) {
+                    this.placement = Some(placement);
+                }
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                if this.preferences.follow_system {
+                    this.apply_theme(window, cx);
                     cx.notify();
                 }
             }),
@@ -164,8 +192,7 @@ impl MusicApp {
             panels: panels::Panels::new(cx),
             cells: panels::Cells::default(),
             backup_review: None,
-            selection_mode: false,
-            selected_songs: Default::default(),
+            selection: Default::default(),
             metadata: None,
             batch_metadata: None,
             lyric_editor: None,
@@ -211,6 +238,9 @@ impl MusicApp {
             gallery_scroll: UniformListScrollHandle::new(),
             query: String::new(),
             search,
+            filter: String::new(),
+            filter_input,
+            filter_open: false,
             playlist_name,
             smart_name,
             smart_query,
@@ -241,6 +271,9 @@ impl MusicApp {
             lyric_error: None,
             overlay: None,
             history: Vec::new(),
+            future: Vec::new(),
+            window_title: String::new(),
+            placement: None,
             saved_at: Instant::now(),
             painted_position: 0.,
             preferences_changed: None,
@@ -267,6 +300,19 @@ impl MusicApp {
             media,
             media_rx,
             media_revision: None,
+        }
+    }
+
+    fn enter_results(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.selection.clear();
+            self.move_cursor(1, 0, false, window, cx);
         }
     }
 
@@ -399,8 +445,8 @@ impl MusicApp {
                         && !self.snapshot.playlists.iter().any(|pl| pl.id == id)
                     {
                         self.page = Page::Library;
-                        self.selection_mode = false;
-                        self.selected_songs.clear();
+                        self.selection.clear();
+                        self.filter.clear();
                         self.page_revision += 1;
                     }
                     self.rebuild();
@@ -770,6 +816,11 @@ impl MusicApp {
 
 impl Drop for MusicApp {
     fn drop(&mut self) {
+        if let Some(placement) = &self.placement
+            && let Err(error) = placement.save(&self.paths.data)
+        {
+            log::warn!("Could not remember the window: {error}");
+        }
         if !self.initialized {
             return;
         }

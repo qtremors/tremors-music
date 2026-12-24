@@ -54,8 +54,34 @@ impl MusicApp {
                 self.history.remove(0);
             }
             self.history.push(self.page.clone());
+            self.future.clear();
         }
-        self.show_page(page, window, cx);
+        self.show_page(page, false, window, cx);
+    }
+
+    /// Return to a page left with Back.
+    pub(in crate::ui) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Unsaved edits are dealt with by whatever leads away from them.
+        if self.draft_dirty() || self.metadata_busy() {
+            return;
+        }
+        while let Some(page) = self.future.pop() {
+            if self.page_exists(&page) {
+                self.history.push(self.page.clone());
+                self.show_page(page, true, window, cx);
+                return;
+            }
+        }
+    }
+
+    /// Show an album with the playing track chosen.
+    pub(in crate::ui) fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(song) = self.queue.current().cloned() else {
+            return;
+        };
+        let page = Page::Album(song.album.clone(), song.album_artist.clone());
+        self.navigate(page, window, cx);
+        self.choose_song(song.id, cx);
     }
 
     fn page_exists(&self, page: &Page) -> bool {
@@ -84,13 +110,21 @@ impl MusicApp {
         }
         while let Some(page) = self.history.pop() {
             if self.page_exists(&page) {
-                self.show_page(page, window, cx);
+                self.future.push(self.page.clone());
+                self.show_page(page, true, window, cx);
                 return;
             }
         }
     }
 
-    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returning to a page also brings back the filter it had.
+    fn show_page(
+        &mut self,
+        page: Page,
+        returning: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remember_scroll();
         if self.immersive {
             self.fullscreen(window, cx);
@@ -101,8 +135,7 @@ impl MusicApp {
         } else {
             None
         };
-        self.selection_mode = false;
-        self.selected_songs.clear();
+        self.selection.clear();
         self.metadata = None;
         self.batch_metadata = None;
         self.lyric_editor = None;
@@ -198,6 +231,15 @@ impl MusicApp {
         }
         self.show_artist_albums = true;
         self.restore_scroll();
+        if !returning && !self.filter.is_empty() {
+            self.filter.clear();
+            self.filter_open = false;
+            self.table_scroll = UniformListScrollHandle::new();
+            self.gallery_scroll = UniformListScrollHandle::new();
+        }
+        let filter = self.filter.clone();
+        self.filter_input
+            .update(cx, |input, cx| input.set_value(filter, window, cx));
         self.close_overlay(window, cx);
         self.search.update(cx, |input, cx| {
             input.set_value(self.query.clone(), window, cx)
@@ -236,7 +278,23 @@ impl MusicApp {
         if name.is_empty() {
             return;
         }
-        if let Some(Overlay::RenamePlaylist(id)) = self.overlay {
+        if let Some(Overlay::AddToPlaylist(songs)) = self.overlay.clone() {
+            let known = self
+                .snapshot
+                .playlists
+                .iter()
+                .find(|playlist| playlist.name.to_lowercase() == name.to_lowercase());
+            if let Some(id) = known.map(|playlist| playlist.id) {
+                self.add_to_playlist(id, songs);
+            } else {
+                self.status = format!("Added {} to {name}.", count_label(songs.len(), "track"));
+                self.send_library(LibraryCommand::CreatePlaylistWith {
+                    name,
+                    songs,
+                    cover: None,
+                });
+            }
+        } else if let Some(Overlay::RenamePlaylist(id)) = self.overlay {
             self.send_library(LibraryCommand::RenamePlaylist(id, name));
         } else if matches!(self.overlay, Some(Overlay::SaveQueue)) {
             let songs = self.queue.ordered().iter().map(|song| song.id).collect();
@@ -247,6 +305,7 @@ impl MusicApp {
                 cover: None,
             });
         } else {
+            self.status = format!("Created {name}.");
             self.send_library(LibraryCommand::CreatePlaylist(name));
         }
         self.playlist_name
@@ -255,8 +314,32 @@ impl MusicApp {
         cx.notify();
     }
 
+    pub(in crate::ui) fn new_playlist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.playlist_name
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.open_overlay(Overlay::CreatePlaylist, window, cx);
+    }
+
+    /// Name the playing track in the title bar and the task switcher.
+    pub(in crate::ui) fn sync_window_title(&mut self, window: &mut Window) {
+        let title = match self.queue.current() {
+            Some(song) if self.is_playing => {
+                format!("{} — {} · Mixdio", song.title, song.artist)
+            }
+            _ => format!("Mixdio · v{}", env!("CARGO_PKG_VERSION")),
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+    }
+
     pub(in crate::ui) fn title(&self) -> String {
-        match &self.page {
+        self.page_title(&self.page)
+    }
+
+    pub(in crate::ui) fn page_title(&self, page: &Page) -> String {
+        match page {
             Page::LyricsEditor(_) => "Edit local lyrics".into(),
             Page::Metadata(_) => "Edit metadata".into(),
             Page::BatchMetadata(ids) => format!("Batch edit {} tracks", ids.len()),

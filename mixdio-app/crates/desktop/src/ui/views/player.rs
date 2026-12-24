@@ -130,7 +130,7 @@ impl MusicApp {
             .disabled(
                 self.loading
                     || self.metadata_busy()
-                    || (disabled && !self.rows.iter().any(|row| matches!(row, Row::Song { .. }))),
+                    || (disabled && self.snapshot.songs.is_empty()),
             )
             .tooltip(if self.loading {
                 "Loading audio…"
@@ -168,13 +168,8 @@ impl MusicApp {
                     })
                     .selected(self.queue.shuffle)
                     .toggled(self.queue.shuffle)
-                    .tooltip("Shuffle")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.queue.set_shuffle(!this.queue.shuffle);
-                        this.persist_modes();
-                        this.queue_changed();
-                        cx.notify();
-                    })),
+                    .tooltip("Shuffle · Ctrl+S")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_shuffle(cx))),
             )
             .child(
                 Button::new("previous")
@@ -184,7 +179,7 @@ impl MusicApp {
                     .icon(Solid::Previous.icon().size(icon))
                     .accessibility_label("Previous track")
                     .disabled(disabled)
-                    .tooltip("Previous / restart")
+                    .tooltip("Previous / restart · Ctrl+Left")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.previous();
                         cx.notify();
@@ -199,7 +194,7 @@ impl MusicApp {
                     .icon(Solid::Next.icon().size(icon))
                     .accessibility_label("Next track")
                     .disabled(disabled)
-                    .tooltip("Next")
+                    .tooltip("Next · Ctrl+Right")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.next();
                         cx.notify();
@@ -224,13 +219,12 @@ impl MusicApp {
                     .accessibility_label(format!("Repeat: {:?}", self.queue.repeat))
                     .selected(self.queue.repeat != RepeatMode::Off)
                     .toggled(self.queue.repeat != RepeatMode::Off)
-                    .tooltip(format!("Repeat: {:?}", self.queue.repeat))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.queue.repeat = this.queue.repeat.cycle();
-                        this.sync_preload();
-                        this.persist_modes();
-                        cx.notify();
-                    })),
+                    .tooltip(match self.queue.repeat {
+                        RepeatMode::Off => "Repeat: off · Ctrl+R",
+                        RepeatMode::All => "Repeat: all · Ctrl+R",
+                        RepeatMode::One => "Repeat: this track · Ctrl+R",
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
             )
     }
 
@@ -260,36 +254,66 @@ impl MusicApp {
             )
             .child(
                 div()
-                    .w(px(40.))
+                    .id("track-length")
+                    .w(px(44.))
                     .when(large, |d| d.text_right())
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(duration_label(self.duration)),
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(cx.theme().foreground))
+                    .child(if self.preferences.show_remaining && self.duration > 0. {
+                        format!(
+                            "-{}",
+                            duration_label((self.duration - self.position).max(0.))
+                        )
+                    } else {
+                        duration_label(self.duration)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.preferences.show_remaining = !this.preferences.show_remaining;
+                        this.save_preferences_soon();
+                        cx.notify();
+                    })),
             )
     }
 
     pub(in crate::ui) fn volume_controls(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let volume = self.preferences.volume;
+        let icon = match volume {
+            _ if self.muted => IconName::VolumeX,
+            v if v < 0.01 => IconName::VolumeX,
+            v if v < 0.34 => IconName::Volume,
+            v if v < 0.67 => IconName::Volume1,
+            _ => IconName::Volume2,
+        };
+        let label = if self.muted { "Unmute" } else { "Mute" };
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_1()
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                // One notch of a wheel is 5%, and a touchpad moves in proportion.
+                const NOTCH: f32 = 48.;
+                let moved = f32::from(event.delta.pixel_delta(px(NOTCH / 3.)).y);
+                if moved != 0. {
+                    let step = (moved / NOTCH * 0.05).clamp(-0.1, 0.1);
+                    this.set_volume(this.preferences.volume + step, window, cx);
+                }
+                cx.stop_propagation();
+            }))
             .child(
                 Button::new("mute")
                     .ghost()
                     .small()
                     .rounded_full()
-                    .icon(
-                        Icon::new(if self.muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        })
-                        .size_4(),
-                    )
-                    .accessibility_label(if self.muted { "Unmute" } else { "Mute" })
-                    .tooltip("Mute · Ctrl+M")
+                    .icon(Icon::new(icon).size_4())
+                    .accessibility_label(label)
+                    .tooltip(format!(
+                        "Volume {:.0}% · {label} with Ctrl+M",
+                        volume * 100.
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| this.mute(cx))),
             )
             .child(
@@ -324,7 +348,21 @@ impl MusicApp {
             .as_ref()
             .map(|song| self.favorite_button("player-favorite", song, cx));
 
+        // Title and artist lead to where the track comes from.
+        let menu = current.as_ref().map(|song| {
+            let place = Place {
+                queue_index: self.queue.current_index(),
+                playlist: None,
+            };
+            self.track_menu(song, place, false, cx)
+        });
+        let playing = current.is_some();
+        let artist_page = current
+            .as_ref()
+            .map(|song| mixdio_core::browsing::artist_page(song));
+
         let left = div()
+            .id("dock-track")
             .flex_1()
             .flex_basis(px(0.))
             .min_w_0()
@@ -370,10 +408,18 @@ impl MusicApp {
                             .min_w_0()
                             .child(
                                 div()
+                                    .id("dock-title")
                                     .truncate()
                                     .text_sm()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(cx.theme().foreground)
+                                    .when(playing, |d| {
+                                        d.cursor_pointer()
+                                            .hover(|d| d.text_color(cx.theme().primary).underline())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.show_current(window, cx)
+                                            }))
+                                    })
                                     .child(title),
                             )
                             .children(favorite.map(|button| button.flex_shrink_0())),
@@ -386,14 +432,29 @@ impl MusicApp {
                             .min_w_0()
                             .child(
                                 div()
+                                    .id("dock-artist")
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
+                                    .when_some(artist_page, |d, page| {
+                                        d.cursor_pointer()
+                                            .hover(|d| {
+                                                d.text_color(cx.theme().foreground).underline()
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.navigate(page.clone(), window, cx)
+                                            }))
+                                    })
                                     .child(artist),
                             )
                             .children(signal_pill),
                     ),
             );
+
+        let left = match menu {
+            Some(menu) => left.context_menu(menu).into_any_element(),
+            None => left.into_any_element(),
+        };
 
         let center = div()
             .w(relative(if narrow { 0.38 } else { 0.42 }))
@@ -461,26 +522,38 @@ impl MusicApp {
                     })),
             )
             .child(
-                Button::new("show-queue")
-                    .ghost()
-                    .small()
+                div()
                     .rounded_full()
-                    .icon(
-                        Icon::new(IconName::ListMusic)
-                            .size_4()
-                            .when(queue_active, |icon| icon.text_color(cx.theme().primary)),
-                    )
-                    .accessibility_label("Up next queue panel")
-                    .selected(queue_active)
-                    .tooltip("Up next · Ctrl+Q")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.right_drawer == Some(RightDrawer::Queue) {
-                            this.right_drawer = None;
-                        } else {
-                            this.right_drawer = Some(RightDrawer::Queue);
-                        }
+                    .drag_over::<Drag>({
+                        let mark = cx.theme().primary;
+                        move |d, _, _, _| d.bg(mark.opacity(0.4))
+                    })
+                    .on_drop(cx.listener(|this, drag: &Drag, _, cx| {
+                        this.drop_on_queue(drag, None);
                         cx.notify();
-                    })),
+                    }))
+                    .child(
+                        Button::new("show-queue")
+                            .ghost()
+                            .small()
+                            .rounded_full()
+                            .icon(
+                                Icon::new(IconName::ListMusic)
+                                    .size_4()
+                                    .when(queue_active, |icon| icon.text_color(cx.theme().primary)),
+                            )
+                            .accessibility_label("Up next queue panel")
+                            .selected(queue_active)
+                            .tooltip("Up next · Ctrl+Q")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.right_drawer == Some(RightDrawer::Queue) {
+                                    this.right_drawer = None;
+                                } else {
+                                    this.right_drawer = Some(RightDrawer::Queue);
+                                }
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 Button::new("sleep-timer")

@@ -3,6 +3,7 @@
 
 //! Desktop state and entry point, with worker, playback, browsing, and view modules.
 
+mod actions;
 mod assets;
 mod audio_settings;
 mod backup;
@@ -27,7 +28,9 @@ mod theme;
 mod timer;
 mod undo;
 mod views;
+mod window_state;
 
+use actions::{Act, Drag, Place, Target};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, FocusTrapElement, Icon, Selectable, Sizable, Theme, ThemeMode,
@@ -42,7 +45,8 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::*, *};
 use mixdio_core::{
     browsing::{
-        BrowsePage as Page, BrowseRow as Row, artist_albums, build_rows, song_index, visible_songs,
+        BrowsePage as Page, BrowseRow as Row, add_headings, artist_albums, build_rows, song_index,
+        visible_songs,
     },
     lyrics::{active_line, parse_lrc},
     model::{Snapshot, Song, count_label, duration_label, total_label},
@@ -65,6 +69,20 @@ actions!(
         NextTrack,
         PreviousTrack,
         FocusSearch,
+        FilterPage,
+        MoveUp,
+        MoveDown,
+        MoveLeft,
+        MoveRight,
+        ExtendUp,
+        ExtendDown,
+        SelectAll,
+        ToggleShuffle,
+        CycleRepeat,
+        FavoriteCurrent,
+        NewPlaylist,
+        OpenSettings,
+        Forward,
         VolumeUp,
         VolumeDown,
         Mute,
@@ -132,8 +150,7 @@ enum Overlay {
     DiscardEdits(Page, bool),
     CreatePlaylist,
     RenamePlaylist(i64),
-    AddToPlaylist(i64),
-    AddManyToPlaylist(Vec<i64>),
+    AddToPlaylist(Vec<i64>),
     DeletePlaylist(i64),
     RemoveFolder(PathBuf),
     Reset(bool),
@@ -153,23 +170,6 @@ struct BatchMetadataDraft {
     disc_total: Entity<InputState>,
 }
 
-#[derive(Clone)]
-struct RowDrag {
-    queue_index: Option<usize>,
-    playlist: Option<(i64, i64)>,
-    title: String,
-}
-impl Render for RowDrag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .p_3()
-            .rounded_md()
-            .bg(cx.theme().muted)
-            .text_color(cx.theme().foreground)
-            .child(self.title.clone())
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::ui) enum RightDrawer {
     Queue,
@@ -180,8 +180,7 @@ struct MusicApp {
     panels: panels::Panels,
     cells: panels::Cells,
     backup_review: Option<backup::BackupReview>,
-    selection_mode: bool,
-    selected_songs: std::collections::HashSet<i64>,
+    selection: selection::Selection,
     metadata: Option<metadata::MetadataEditor>,
     batch_metadata: Option<BatchMetadataDraft>,
     lyric_editor: Option<lyric_editor::Editor>,
@@ -232,6 +231,10 @@ struct MusicApp {
     gallery_scroll: UniformListScrollHandle,
     query: String,
     search: Entity<InputState>,
+    /// Narrows the current page without leaving it.
+    filter: String,
+    filter_input: Entity<InputState>,
+    filter_open: bool,
     playlist_name: Entity<InputState>,
     smart_name: Entity<InputState>,
     smart_query: Entity<InputState>,
@@ -262,6 +265,10 @@ struct MusicApp {
     lyric_error: Option<String>,
     overlay: Option<Overlay>,
     history: Vec<Page>,
+    /// Pages left with Back.
+    future: Vec<Page>,
+    window_title: String,
+    placement: Option<window_state::Placement>,
     saved_at: Instant,
     /// Playback position shown by the last repaint it caused.
     painted_position: f64,
@@ -353,9 +360,9 @@ fn collection_artwork(cover: Option<PathBuf>, size: f32, round: bool, cx: &App) 
     }
 }
 
-fn collage_tile(cover: Option<PathBuf>, size: f32, quadrant: usize, cx: &App) -> AnyElement {
+fn collage_tile(path: PathBuf, size: f32, quadrant: usize, cx: &App) -> AnyElement {
     let radius = px(16.);
-    let tile = div()
+    div()
         .w_full()
         .aspect_ratio(1.)
         .overflow_hidden()
@@ -363,27 +370,17 @@ fn collage_tile(cover: Option<PathBuf>, size: f32, quadrant: usize, cx: &App) ->
         .when(quadrant == 0, |d| d.rounded_tl(radius))
         .when(quadrant == 1, |d| d.rounded_tr(radius))
         .when(quadrant == 2, |d| d.rounded_bl(radius))
-        .when(quadrant == 3, |d| d.rounded_br(radius));
-    match cover {
-        Some(path) => tile
-            .child(
-                covers::cover_image(path, size)
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .when(quadrant == 0, |image| image.rounded_tl(radius))
-                    .when(quadrant == 1, |image| image.rounded_tr(radius))
-                    .when(quadrant == 2, |image| image.rounded_bl(radius))
-                    .when(quadrant == 3, |image| image.rounded_br(radius)),
-            )
-            .into_any_element(),
-        None => tile
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(IconName::Music).size_6())
-            .into_any_element(),
-    }
+        .when(quadrant == 3, |d| d.rounded_br(radius))
+        .child(
+            covers::cover_image(path, size)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .when(quadrant == 0, |image| image.rounded_tl(radius))
+                .when(quadrant == 1, |image| image.rounded_tr(radius))
+                .when(quadrant == 2, |image| image.rounded_bl(radius))
+                .when(quadrant == 3, |image| image.rounded_br(radius)),
+        )
+        .into_any_element()
 }
 
 fn register_bundled_fonts(cx: &App) {
@@ -448,12 +445,6 @@ pub fn run() -> anyhow::Result<()> {
                 ),
                 KeyBinding::new("ctrl-k", FocusSearch, Some("Player && !PopupMenu")),
                 KeyBinding::new("/", FocusSearch, Some("Player && !Input && !PopupMenu")),
-                KeyBinding::new("right", NextTrack, Some("Player && !Input && !PopupMenu")),
-                KeyBinding::new(
-                    "left",
-                    PreviousTrack,
-                    Some("Player && !Input && !PopupMenu"),
-                ),
                 KeyBinding::new(
                     "shift-right",
                     SeekForward,
@@ -464,12 +455,53 @@ pub fn run() -> anyhow::Result<()> {
                     SeekBackward,
                     Some("Player && !Input && !PopupMenu"),
                 ),
-                KeyBinding::new("up", VolumeUp, Some("Player && !Input && !PopupMenu")),
-                KeyBinding::new("down", VolumeDown, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("up", MoveUp, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("down", MoveDown, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("left", MoveLeft, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("right", MoveRight, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("shift-up", ExtendUp, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new(
+                    "shift-down",
+                    ExtendDown,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new("ctrl-up", VolumeUp, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new(
+                    "ctrl-down",
+                    VolumeDown,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new("ctrl-a", SelectAll, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new(
+                    "ctrl-s",
+                    ToggleShuffle,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new(
+                    "ctrl-r",
+                    CycleRepeat,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new(
+                    "ctrl-d",
+                    FavoriteCurrent,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new(
+                    "ctrl-n",
+                    NewPlaylist,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new(
+                    "ctrl-,",
+                    OpenSettings,
+                    Some("Player && !Input && !PopupMenu"),
+                ),
+                KeyBinding::new("alt-right", Forward, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("ctrl-m", Mute, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("ctrl-q", ShowQueue, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("ctrl-l", ShowLyrics, Some("Player && !Input && !PopupMenu")),
-                KeyBinding::new("ctrl-f", Fullscreen, Some("Player && !Input && !PopupMenu")),
+                KeyBinding::new("ctrl-f", FilterPage, Some("Player && !PopupMenu")),
                 KeyBinding::new("f11", Fullscreen, Some("Player && !PopupMenu")),
                 KeyBinding::new("alt-left", Back, Some("Player && !Input && !PopupMenu")),
                 KeyBinding::new("escape", Escape, Some("Player && !PopupMenu")),
@@ -493,18 +525,18 @@ pub fn run() -> anyhow::Result<()> {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
+            let bounds = window_state::initial_bounds(&paths.data, cx);
             if let Err(error) = gpui_kit::open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(980.), px(640.))),
+                    window_bounds: Some(bounds),
+                    window_min_size: Some(size(
+                        px(window_state::MINIMUM.0),
+                        px(window_state::MINIMUM.1),
+                    )),
                     ..Default::default()
                 },
                 cx,
-                move |window, cx| {
-                    window.set_window_title(&format!("Mixdio · v{}", env!("CARGO_PKG_VERSION")));
-                    cx.new(|cx| MusicApp::new(paths, window, cx))
-                },
+                move |window, cx| cx.new(|cx| MusicApp::new(paths, window, cx)),
             ) {
                 *window_error.borrow_mut() = Some(error.context("Could not open Mixdio"));
                 cx.quit();

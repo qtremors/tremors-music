@@ -246,6 +246,28 @@ impl Queue {
         self.order.insert(target, source);
     }
 
+    /// Queue tracks after the current one, keeping their order.
+    pub fn play_all_next(&mut self, songs: Vec<Arc<Song>>) {
+        if self.cursor.is_none() {
+            for song in songs {
+                self.append(song);
+            }
+        } else {
+            for song in songs.into_iter().rev() {
+                self.play_next(song);
+            }
+        }
+    }
+
+    /// Add tracks so that the first of them ends up at a position in the play order.
+    pub fn insert_at(&mut self, index: usize, songs: Vec<Arc<Song>>) {
+        for (offset, song) in songs.into_iter().enumerate() {
+            self.append(song);
+            let last = self.len() - 1;
+            self.move_to(last, (index + offset).min(last));
+        }
+    }
+
     pub fn move_to(&mut self, from: usize, to: usize) {
         if from >= self.len() || to >= self.len() || from == to {
             return;

@@ -9,6 +9,7 @@ pub(super) struct PageScroll {
     table: UniformListScrollHandle,
     gallery: UniformListScrollHandle,
     query: String,
+    filter: String,
     artist_albums: bool,
 }
 impl Default for PageScroll {
@@ -18,6 +19,7 @@ impl Default for PageScroll {
             table: UniformListScrollHandle::new(),
             gallery: UniformListScrollHandle::new(),
             query: String::new(),
+            filter: String::new(),
             artist_albums: true,
         }
     }
@@ -95,6 +97,7 @@ impl MusicApp {
                 table: self.table_scroll.clone(),
                 gallery: self.gallery_scroll.clone(),
                 query: self.query.clone(),
+                filter: self.filter.clone(),
                 artist_albums: self.show_artist_albums,
             },
         ));
@@ -114,11 +117,40 @@ impl MusicApp {
         } else {
             String::new()
         };
+        self.filter = scroll.filter;
+        self.filter_open = !self.filter.is_empty();
         self.show_artist_albums = scroll.artist_albums;
         self.page_scroll = scroll.body;
         self.table_scroll = scroll.table;
         self.gallery_scroll = scroll.gallery;
     }
+    /// Arrow keys: through the list, or over a page that has none.
+    pub(in crate::ui) fn arrow(
+        &mut self,
+        rows: isize,
+        columns: isize,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const STEP: f32 = 70.;
+        if self.move_cursor(rows, columns, extend, window, cx) {
+            return;
+        }
+        if columns != 0 {
+            self.seek_to(self.position + 5. * columns as f64);
+        } else if self.immersive || self.page == Page::Lyrics {
+            let volume = self.preferences.volume - 0.05 * rows as f32;
+            self.set_volume(volume, window, cx);
+        } else {
+            let handle = &self.page_scroll;
+            let mut offset = handle.offset();
+            offset.y = (offset.y - px(STEP * rows as f32)).clamp(-handle.max_offset().y, px(0.));
+            handle.set_offset(offset);
+        }
+        cx.notify();
+    }
+
     pub(in crate::ui) fn keyboard_scroll(
         &mut self,
         direction: f32,

@@ -207,7 +207,11 @@ impl MusicApp {
             return;
         }
         if self.queue.current().is_none() {
-            let songs = self.visible_songs();
+            // Without anything to continue, play what the page shows, or else the whole library.
+            let mut songs = self.page_songs();
+            if songs.is_empty() {
+                songs = self.songs_of(&Page::Library);
+            }
             if !songs.is_empty() {
                 self.queue.replace(songs, 0);
                 self.load_current();
@@ -253,6 +257,20 @@ impl MusicApp {
             self.load_current();
         }
         self.queue_changed();
+    }
+
+    pub(in crate::ui) fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.queue.set_shuffle(!self.queue.shuffle);
+        self.persist_modes();
+        self.queue_changed();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        self.queue.repeat = self.queue.repeat.cycle();
+        self.sync_preload();
+        self.persist_modes();
+        cx.notify();
     }
 
     pub(in crate::ui) fn persist_modes(&mut self) {

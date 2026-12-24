@@ -20,15 +20,87 @@ impl MusicApp {
     /// Order and layout controls for the current page, if it lists anything.
     pub(in crate::ui) fn render_view_options(&self, cx: &mut Context<Self>) -> Option<Div> {
         let kind = self.view_kind()?;
-        if self.listed().is_empty() {
+        if self.listed().is_empty() && self.filter.is_empty() {
             return None;
         }
         let view = self.view();
         let mut options = div().flex().flex_shrink_0().items_center().gap_2();
+        // The search page is a filter already.
+        if kind != ViewKind::Search {
+            options = options.child(self.filter_control(cx));
+        }
         if !kind.sorts().is_empty() {
             options = options.child(self.sort_menu(kind, view, cx));
         }
         Some(options.child(self.layout_menu(kind, view, cx)))
+    }
+
+    fn filter_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.filter_open {
+            return Button::new("open-filter")
+                .small()
+                .rounded_full()
+                .icon(Icon::new(IconName::ListFilter).size_4())
+                .accessibility_label("Filter this page")
+                .tooltip("Filter this page · Ctrl+F")
+                .on_click(cx.listener(|this, _, window, cx| this.open_filter(window, cx)))
+                .into_any_element();
+        }
+        div()
+            .w(px(200.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div().flex_1().min_w_0().child(
+                    inputs::search(&self.filter_input)
+                        .min_h(px(30.))
+                        .max_h(px(30.))
+                        .py(px(2.)),
+                ),
+            )
+            .child(
+                Button::new("close-filter")
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .icon(Icon::new(IconName::X).size_3())
+                    .accessibility_label("Clear filter")
+                    .tooltip("Clear filter · Esc")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_filter(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Type to narrow the current page. Pages without a list search the library instead.
+    pub(in crate::ui) fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listing = self
+            .view_kind()
+            .is_some_and(|kind| kind != ViewKind::Search)
+            && !(self.listed().is_empty() && self.filter.is_empty())
+            && !self.immersive;
+        let input = if listing {
+            self.filter_open = true;
+            &self.filter_input
+        } else {
+            &self.search
+        };
+        input
+            .clone()
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter_open = false;
+        if !self.filter.is_empty() {
+            self.filter.clear();
+            self.filter_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.rebuild();
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn sort_menu(
@@ -69,7 +141,7 @@ impl MusicApp {
                     );
                 }
                 menu = menu.separator();
-                let (ascending, descending) = view.sort.directions();
+                let (ascending, descending) = kind.directions(view.sort);
                 for (label, down) in [(ascending, false), (descending, true)] {
                     let app = app.clone();
                     menu = menu.item(

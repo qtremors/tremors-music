@@ -26,7 +26,7 @@ impl MusicApp {
             Overlay::Shortcuts => "Keyboard shortcuts",
             Overlay::ClearListening => "Clear listening history",
             Overlay::SignalPath => "Audio signal path",
-            Overlay::AddToPlaylist(_) | Overlay::AddManyToPlaylist(_) => "Add to playlist",
+            Overlay::AddToPlaylist(_) => "Add to playlist",
             Overlay::DeletePlaylist(_) => "Delete playlist",
             Overlay::RemoveFolder(_) => "Remove music folder",
             Overlay::Reset(_) => "Reset library",
@@ -38,8 +38,7 @@ impl MusicApp {
             | Overlay::SignalPath
             | Overlay::SleepTimer
             | Overlay::Shortcuts
-            | Overlay::AddToPlaylist(_)
-            | Overlay::AddManyToPlaylist(_) => "Close",
+            | Overlay::AddToPlaylist(_) => "Close",
             _ => "Cancel",
         };
         let wide_modal = matches!(
@@ -471,6 +470,18 @@ impl MusicApp {
                             })),
                     );
                 }
+                durations = durations.child(
+                    Button::new("timer-track")
+                        .small()
+                        .rounded_full()
+                        .px_3()
+                        .label("End of this track")
+                        .disabled(!(self.is_playing || self.loading))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.stop_after_track();
+                            this.close_overlay(window, cx);
+                        })),
+                );
                 content = content.child(durations);
                 if self.sleep_timer.is_some() {
                     content = content.child(
@@ -542,7 +553,13 @@ impl MusicApp {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("A place for your favorite local tracks."),
+                                .child(if renaming {
+                                    "Its tracks, order, and artwork stay as they are."
+                                } else if matches!(overlay, Overlay::SaveQueue) {
+                                    "Keeps every track in the queue, in this order."
+                                } else {
+                                    "Fill it by dragging tracks onto it, or from any track's menu."
+                                }),
                         )
                         .child(inputs::field(&self.playlist_name));
                 action = Some(
@@ -860,58 +877,131 @@ impl MusicApp {
                 }
             }
 
-            Overlay::AddToPlaylist(_) | Overlay::AddManyToPlaylist(_) => {
-                let songs = match &overlay {
-                    Overlay::AddToPlaylist(id) => vec![*id],
-                    Overlay::AddManyToPlaylist(ids) => ids.clone(),
-                    _ => unreachable!(),
-                };
-                content = content.child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::EXTRA_BOLD)
-                        .child("Add to playlist"),
-                );
-                if self.snapshot.playlists.is_empty() {
-                    content = content.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Create a playlist using the + button beside Playlists."),
-                    );
-                }
-                for pl in &self.snapshot.playlists {
-                    let id = pl.id;
-                    let songs = songs.clone();
-                    content = content.child(
-                        Button::new(("pick-playlist", id as usize))
-                            .rounded_full()
-                            .label(pl.name.clone())
-                            .w_full()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.send_library(LibraryCommand::AddManyToPlaylist(
-                                    id,
-                                    songs.clone(),
-                                ));
-                                this.close_overlay(window, cx);
-                                cx.notify();
-                            })),
-                    );
-                }
-            }
-            Overlay::DeletePlaylist(id) => {
+            Overlay::AddToPlaylist(songs) => {
+                let typed = self.playlist_name.read(cx).value().trim().to_owned();
+                let wanted = typed.to_lowercase();
                 content = content
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::EXTRA_BOLD)
-                            .child("Delete this playlist?"),
+                            .child("Add to playlist"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(match &songs[..] {
+                                [id] => self
+                                    .snapshot
+                                    .songs
+                                    .iter()
+                                    .find(|song| song.id == *id)
+                                    .map(|song| song.title.clone())
+                                    .unwrap_or_default(),
+                                _ => count_label(songs.len(), "track"),
+                            }),
+                    )
+                    .child(inputs::field(&self.playlist_name));
+                let mut known = false;
+                for playlist in &self.snapshot.playlists {
+                    let name = playlist.name.to_lowercase();
+                    known |= name == wanted;
+                    if !name.contains(&wanted) {
+                        continue;
+                    }
+                    let id = playlist.id;
+                    let present: std::collections::HashSet<_> =
+                        playlist.entries.iter().map(|entry| entry.song_id).collect();
+                    let complete = songs.iter().all(|song| present.contains(song));
+                    let songs = songs.clone();
+                    content = content.child(
+                        div()
+                            .id(("pick-playlist", id as usize))
+                            .tab_index(0)
+                            .key_context("CollectionCard")
+                            .role(gpui_kit::accesskit::Role::Button)
+                            .aria_label(format!("Add to {}", playlist.name))
+                            .flex_shrink_0()
+                            .h(px(40.))
+                            .px_3()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(palette.hairline)
+                            .focus_visible(|d| d.border_color(cx.theme().primary))
+                            .hover(|d| d.bg(palette.card_high))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Icon::new(IconName::ListMusic)
+                                    .size_4()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(playlist.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if complete {
+                                        "Already there".into()
+                                    } else {
+                                        count_label(playlist.entries.len(), "track")
+                                    }),
+                            )
+                            .on_action({
+                                let songs = songs.clone();
+                                cx.listener(move |this, _: &ActivateCollection, window, cx| {
+                                    this.add_to_playlist(id, songs.clone());
+                                    this.close_overlay(window, cx);
+                                })
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.add_to_playlist(id, songs.clone());
+                                this.close_overlay(window, cx);
+                            })),
+                    );
+                }
+                if !typed.is_empty() && !known {
+                    action = Some(
+                        Button::new("create-with-tracks")
+                            .primary()
+                            .rounded_full()
+                            .label("Create and add")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_playlist(window, cx)),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            Overlay::DeletePlaylist(id) => {
+                let name = self
+                    .snapshot
+                    .playlists
+                    .iter()
+                    .find(|playlist| playlist.id == id)
+                    .map_or("this playlist", |playlist| playlist.name.as_str());
+                content = content
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .child(format!("Delete {name}?")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("This removes the playlist. Your music files remain untouched."),
+                            .child("This removes the playlist, and can be undone. Your music files remain untouched."),
                     );
                 action = Some(
                     Button::new("confirm-delete")

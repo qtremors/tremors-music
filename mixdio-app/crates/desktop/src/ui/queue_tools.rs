@@ -6,13 +6,31 @@
 use super::*;
 
 impl MusicApp {
-    pub(in crate::ui) fn remove_from_queue(&mut self, index: usize) {
-        let Some(title) = self.queue.get(index).map(|song| song.title.clone()) else {
-            return;
+    pub(in crate::ui) fn remove_from_queue(&mut self, indices: &[usize]) {
+        let mut indices: Vec<_> = indices
+            .iter()
+            .copied()
+            .filter(|index| *index < self.queue.len())
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let what = match indices[..] {
+            [] => return,
+            [index] => self
+                .queue
+                .get(index)
+                .map(|song| song.title.clone())
+                .unwrap_or_default(),
+            _ => count_label(indices.len(), "track"),
         };
-        self.remember_queue(format!("Removed {title} from the queue."));
+        self.remember_queue(format!("Removed {what} from the queue."));
         let was_playing = self.is_playing || self.loading;
-        if self.queue.remove(index) {
+        let mut current_removed = false;
+        // From the end, so that earlier positions stay valid.
+        for index in indices.into_iter().rev() {
+            current_removed |= self.queue.remove(index);
+        }
+        if current_removed {
             if self.queue.is_empty() || !was_playing {
                 self.stop();
             } else {

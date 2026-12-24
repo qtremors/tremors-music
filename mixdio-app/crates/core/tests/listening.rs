@@ -283,7 +283,7 @@ fn check_up_pages_and_ordered_mixes_list_tracks() {
             .into_iter()
             .filter_map(|row| match row {
                 BrowseRow::Song { song, .. } => Some(song.title.clone()),
-                BrowseRow::Group { .. } => None,
+                _ => None,
             })
             .collect()
     };

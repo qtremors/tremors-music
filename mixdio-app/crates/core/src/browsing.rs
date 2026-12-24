@@ -34,7 +34,7 @@ fn rank(song: &Song, query: &str) -> u8 {
 }
 
 /// Navigation targets shared by browsing state and desktop presentation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BrowsePage {
     Home,
     Library,
@@ -80,6 +80,8 @@ pub enum BrowseRow {
         page: BrowsePage,
         stats: GroupStats,
     },
+    /// Title of the entries that follow, such as a disc or a kind of search result.
+    Heading(String),
 }
 
 /// Totals of a collection, for ordering and for the columns of a collection list.
@@ -140,7 +142,7 @@ fn sort_groups(rows: &mut [BrowseRow], view: PageView) {
             };
             Some((GroupLabel { title, artist }, stats))
         }
-        BrowseRow::Song { .. } => None,
+        BrowseRow::Song { .. } | BrowseRow::Heading(_) => None,
     });
 }
 
@@ -232,7 +234,7 @@ pub fn build_rows(
                     title,
                     subtitle: format!(
                         "{} · {}",
-                        count_label(tally.stats.tracks, "song"),
+                        count_label(tally.stats.tracks, "track"),
                         root.display()
                     ),
                     cover: tally.cover,
@@ -273,7 +275,7 @@ pub fn build_rows(
                         .unwrap_or_default()
                         .to_string_lossy()
                         .into_owned(),
-                    subtitle: count_label(tally.stats.tracks, "song"),
+                    subtitle: count_label(tally.stats.tracks, "track"),
                     cover: tally.cover,
                     page: Page::Folder(path),
                     stats: tally.stats,
@@ -368,10 +370,20 @@ pub fn build_rows(
                     stats: tally.stats,
                 });
             }
-            match view.sort {
-                SortKey::Default if view.descending => rows.reverse(),
-                SortKey::Default => {}
-                _ => sort_groups(&mut rows, view),
+            if view.sort == SortKey::Default {
+                // The library lists playlists by name; their ids follow the order of creation.
+                rows.sort_by_key(|row| match row {
+                    Row::Group {
+                        page: Page::Playlist(id),
+                        ..
+                    } => *id,
+                    _ => 0,
+                });
+                if view.descending {
+                    rows.reverse();
+                }
+            } else {
+                sort_groups(&mut rows, view);
             }
         }
         Page::SmartPlaylist(id) => {
@@ -442,6 +454,23 @@ pub fn build_rows(
                 .collect();
             sort_by_name(&mut matching);
             rows.extend(matching);
+            for (page, limited) in [(Page::Playlists, false), (Page::Genres, true)] {
+                // These pages already know how to find their entries by name.
+                let mut found = build_rows(snapshot, &page, query, queue, preferences);
+                if limited {
+                    found.retain(
+                        |row| !matches!(row, Row::Group { title, .. } if title == "Unknown genre"),
+                    );
+                }
+                for row in &mut found {
+                    if let Row::Group { subtitle, .. } = row {
+                        let kind = if limited { "Genre" } else { "Playlist" };
+                        *subtitle = format!("{kind} · {subtitle}");
+                    }
+                }
+                sort_by_name(&mut found);
+                rows.extend(found);
+            }
             let smart = crate::smart::Query::parse(query);
             let mut selected = smart.select(songs);
             if view.sort == SortKey::Default && !smart.is_ordered() {
@@ -558,6 +587,49 @@ fn reorder(songs: &mut [Arc<Song>], view: PageView) {
     }
 }
 
+/// Title the discs of an album in its own order, and the kinds of search results.
+pub fn add_headings(rows: Vec<BrowseRow>, page: &BrowsePage, sort: SortKey) -> Vec<BrowseRow> {
+    let discs = matches!(page, BrowsePage::Album(..)) && sort == SortKey::Default;
+    let heading = |row: &BrowseRow| -> Option<String> {
+        match (page, row) {
+            (BrowsePage::Search, BrowseRow::Song { .. }) => Some("Songs".into()),
+            (BrowsePage::Search, BrowseRow::Group { page, .. }) => Some(
+                match page {
+                    BrowsePage::Artist(_) => "Artists",
+                    BrowsePage::Album(..) => "Albums",
+                    BrowsePage::Playlist(_) => "Playlists",
+                    _ => "Genres",
+                }
+                .into(),
+            ),
+            (_, BrowseRow::Song { song, .. }) if discs => {
+                Some(format!("Disc {}", song.disc.unwrap_or(1)))
+            }
+            _ => None,
+        }
+    };
+    let titles: Vec<_> = rows.iter().map(heading).collect();
+    // One disc needs no title.
+    if titles.iter().all(Option::is_none) || (discs && titles.windows(2).all(|w| w[0] == w[1])) {
+        return rows;
+    }
+    let mut last = None;
+    let mut titled = Vec::with_capacity(rows.len() + 5);
+    for (row, title) in rows.into_iter().zip(titles) {
+        if title != last {
+            titled.extend(title.clone().map(BrowseRow::Heading));
+            last = title;
+        }
+        titled.push(row);
+    }
+    titled
+}
+
+/// Page of the first artist credited on a track. Tags can name several.
+pub fn artist_page(song: &Song) -> BrowsePage {
+    BrowsePage::Artist(song.split_artists().swap_remove(0))
+}
+
 /// Tracks in visible order, preserving duplicate playlist and queue entries.
 pub fn visible_songs(rows: &[BrowseRow]) -> Vec<Arc<Song>> {
     rows.iter()
@@ -657,8 +729,8 @@ pub struct Overview {
     pub lossless: usize,
     pub hires: usize,
     pub favorites: usize,
-    /// Up to four covers per playlist for its collage.
-    pub playlist_covers: HashMap<i64, Vec<Option<PathBuf>>>,
+    /// Four different covers per playlist for its collage. Playlists with fewer are left out.
+    pub playlist_covers: HashMap<i64, [PathBuf; 4]>,
     pub home: Vec<HomeSection>,
 }
 
@@ -679,15 +751,22 @@ impl Overview {
             playlist_covers: snapshot
                 .playlists
                 .iter()
-                .map(|playlist| {
-                    let covers = playlist
-                        .entries
-                        .iter()
-                        .filter_map(|entry| by_id.get(&entry.song_id))
-                        .take(4)
-                        .map(|song| song.cover.clone())
-                        .collect();
-                    (playlist.id, covers)
+                .filter_map(|playlist| {
+                    let mut covers: Vec<&PathBuf> = Vec::with_capacity(4);
+                    for entry in &playlist.entries {
+                        if let Some(cover) = by_id
+                            .get(&entry.song_id)
+                            .and_then(|song| song.cover.as_ref())
+                            && !covers.contains(&cover)
+                        {
+                            covers.push(cover);
+                            if covers.len() == 4 {
+                                break;
+                            }
+                        }
+                    }
+                    let covers = <[&PathBuf; 4]>::try_from(covers).ok()?;
+                    Some((playlist.id, covers.map(PathBuf::clone)))
                 })
                 .collect(),
             home: home_sections(snapshot),

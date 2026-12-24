@@ -86,6 +86,9 @@ impl MusicApp {
         if self.page == Page::Search && self.query.trim().is_empty() {
             return self.render_search_start(window, cx);
         }
+        if self.listed().is_empty() && !self.filter.trim().is_empty() {
+            return self.render_no_matches(cx).into_any_element();
+        }
         if self.listed().is_empty() {
             let (title, description, icon) = match self.page {
                 Page::Favorites => (
@@ -148,13 +151,37 @@ impl MusicApp {
         }
     }
 
+    fn render_no_matches(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .pb(px(columns::DOCK_SPACE))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("Nothing here matches “{}”", self.filter.trim())),
+            )
+            .child(
+                Button::new("clear-filter")
+                    .small()
+                    .rounded_full()
+                    .px_4()
+                    .label("Clear filter")
+                    .on_click(cx.listener(|this, _, window, cx| this.close_filter(window, cx))),
+            )
+    }
+
     fn render_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let grid = self.grid(window, self.view().layout);
         self.gallery_columns = grid.columns;
         let count = self.listed().len();
         let rows = count.div_ceil(grid.columns);
-        // Title, second line, and padding below the artwork.
-        let height = grid.cell + 50.;
+        let height = grid.cell + columns::CARD_TEXT;
         let view = cx.entity().downgrade();
         let gallery = uniform_list("gallery", rows + 1, move |range, window, cx| {
             view.update(cx, |this, cx| {
@@ -227,7 +254,6 @@ impl MusicApp {
             .flex()
             .flex_col()
             .px_8()
-            .when(self.selection_mode, |d| d.child(self.render_selection(cx)))
             .when(self.page != Page::Search, |d| {
                 d.child(self.render_headings(window, cx))
             })
@@ -295,6 +321,7 @@ impl MusicApp {
                 .w(px(width))
                 .flex_shrink_0()
         };
+        headings = headings.when(self.selection.choosing, |d| d.child(space(16.)));
         if collections {
             let table = self.collection_columns(window);
             headings = headings.child(space(columns::ARTWORK)).child(
@@ -323,7 +350,6 @@ impl MusicApp {
         }
         let table = self.table_columns(window);
         headings = headings
-            .when(self.selection_mode, |d| d.child(space(16.)))
             .child(space(columns::NUMBER).text_center().child("#"))
             .when(self.row_artwork(), |d| d.child(space(columns::ARTWORK)))
             .child(

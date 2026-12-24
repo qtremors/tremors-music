@@ -290,9 +290,24 @@ pub fn count_label(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
+/// The end of a message about a finished operation: nothing, or `, 2 warnings`.
+pub fn warning_suffix(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        _ => format!(", {}", count_label(count, "warning")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::total_label;
+    use super::{total_label, warning_suffix};
+
+    #[test]
+    fn warnings_are_only_mentioned_when_there_are_any() {
+        assert_eq!(warning_suffix(0), "");
+        assert_eq!(warning_suffix(1), ", 1 warning");
+        assert_eq!(warning_suffix(3), ", 3 warnings");
+    }
 
     #[test]
     fn totals_use_the_two_largest_units() {

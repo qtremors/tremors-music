@@ -12,6 +12,8 @@ pub(super) const DRAWER_WIDTH: f32 = 320.;
 /// The dock floats over the page. Scrolling areas end with this much room so their last entries
 /// can always be brought above it.
 pub(super) const DOCK_SPACE: f32 = DOCK_GAP + DOCK_HEIGHT + DOCK_MARGIN;
+/// Title and second line below the artwork of a card, with its padding.
+pub(super) const CARD_TEXT: f32 = 50.;
 pub(super) const DOCK_GAP: f32 = 8.;
 pub(super) const DOCK_MARGIN: f32 = 14.;
 const DOCK_HEIGHT: f32 = 78.;
@@ -248,7 +250,7 @@ impl MusicApp {
                 curated: matches!(self.page, Page::Queue | Page::Playlist(_)),
                 movable: self.can_reorder(),
                 artwork: self.row_artwork(),
-                selecting: self.selection_mode,
+                selecting: self.selection.choosing,
             },
         )
     }

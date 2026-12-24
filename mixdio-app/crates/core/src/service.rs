@@ -5,7 +5,7 @@ mod operations;
 
 use crate::{
     library::Library,
-    model::Snapshot,
+    model::{Snapshot, count_label, warning_suffix},
     queue::QueueState,
     scanner::{self, ScanProgress},
     settings::{AppPaths, Preferences, path_starts_with},
@@ -654,13 +654,9 @@ fn worker(
                     dirty.store(0, Ordering::Relaxed);
                     tx.send(LibraryEvent::OperationFinished {
                         message: format!(
-                            "ReplayGain scanned: {updated} track{} updated{}",
-                            if updated == 1 { "" } else { "s" },
-                            if warnings.is_empty() {
-                                String::new()
-                            } else {
-                                format!(", {} warnings", warnings.len())
-                            }
+                            "ReplayGain scanned: {} updated{}.",
+                            count_label(updated, "track"),
+                            warning_suffix(warnings.len())
                         ),
                         warnings,
                     })?;
@@ -775,8 +771,13 @@ fn worker(
                             "Scan cancelled. Tracks read so far were saved.".into()
                         } else {
                             format!(
-                                "Scan complete: {imported} tracks read, {} warnings",
-                                warnings.len()
+                                "Scan complete: {}{}.",
+                                if imported == 0 {
+                                    "nothing new".into()
+                                } else {
+                                    format!("{} read", count_label(imported, "track"))
+                                },
+                                warning_suffix(warnings.len())
                             )
                         },
                         warnings,

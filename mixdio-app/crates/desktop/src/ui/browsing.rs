@@ -48,10 +48,6 @@ impl MusicApp {
         let mut view = self.preferences.view(kind);
         edit(&mut view);
         self.preferences.views.set(kind, view);
-        if view.layout.is_grid() {
-            self.selection_mode = false;
-            self.selected_songs.clear();
-        }
         self.save_preferences_soon();
         // Another order or layout puts something else in this place, so start from the top.
         self.table_scroll = UniformListScrollHandle::new();
@@ -64,37 +60,12 @@ impl MusicApp {
     pub(in crate::ui) fn can_reorder(&self) -> bool {
         let view = self.view();
         match self.page {
-            Page::Queue => true,
-            Page::Playlist(_) => view.sort == SortKey::Default && !view.descending,
+            Page::Queue => self.filter.trim().is_empty(),
+            Page::Playlist(_) => {
+                view.sort == SortKey::Default && !view.descending && self.filter.trim().is_empty()
+            }
             _ => false,
         }
-    }
-
-    /// Play every track of a collection in the order its own page would show them.
-    pub(in crate::ui) fn play_collection(&mut self, page: &Page, cx: &mut Context<Self>) {
-        let songs = visible_songs(&build_rows(
-            &self.snapshot,
-            page,
-            "",
-            &self.queue,
-            &self.preferences,
-        ));
-        let songs = if songs.is_empty() {
-            // A folder may hold nothing but other folders.
-            match page {
-                Page::Folder(folder) => self
-                    .snapshot
-                    .songs
-                    .iter()
-                    .filter(|song| song.path.starts_with(folder))
-                    .cloned()
-                    .collect(),
-                _ => return,
-            }
-        } else {
-            songs
-        };
-        self.play_songs(songs, false, cx);
     }
 
     /// React to a queue change. Other pages list the library, so only the queue page rebuilds.
@@ -107,6 +78,7 @@ impl MusicApp {
     }
 
     pub(in crate::ui) fn rebuild(&mut self) {
+        self.sync_preload();
         self.artist_collections = if let Page::Artist(artist) = &self.page {
             artist_albums(
                 &self.snapshot,
@@ -116,15 +88,32 @@ impl MusicApp {
         } else {
             Vec::new()
         };
-        self.sync_preload();
+        let query = if self.page == Page::Search {
+            &self.query
+        } else {
+            &self.filter
+        };
+        let wanted = query.trim().to_lowercase();
+        self.artist_collections.retain(
+            |row| matches!(row, Row::Group { title, .. } if title.to_lowercase().contains(&wanted)),
+        );
         self.rows = build_rows(
             &self.snapshot,
             &self.page,
-            &self.query,
+            query,
             &self.queue,
             &self.preferences,
         );
         self.row_summary = RowSummary::new(&self.rows);
+        if let Some(kind) = ViewKind::of(&self.page) {
+            let view = self.preferences.view(kind);
+            // Cards fill whole lines, which leaves no room for titles between them.
+            if !view.layout.is_grid() {
+                let rows = std::mem::take(&mut self.rows);
+                self.rows = add_headings(rows, &self.page, view.sort);
+            }
+        }
+        self.sync_selection();
     }
 }
 
